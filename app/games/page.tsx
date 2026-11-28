@@ -39,8 +39,32 @@ const SkyRace3D = dynamic(() => import("../components/games/SkyRace3D"), {
   ),
 });
 
+// Monkey Camp Caper is synced from Noor's site by scripts/sync-monkey-camp.mjs (see README).
+const MonkeyCamp3D = dynamic(() => import("../components/games/MonkeyCamp3D"), {
+  ssr: false,
+  loading: () => (
+    <div className="flex aspect-[4/3] w-full items-center justify-center rounded-3xl bg-mint/30 text-2xl font-black text-white sm:aspect-video">
+      🐒 Waking up Sasquatch…
+    </div>
+  ),
+});
+
 const games = [
-  // Featured new game - 3D plane racing!
+  // Featured new game - 3D monkey sneaking adventure!
+  {
+    id: "monkeycamp",
+    name: "🐒 Monkey Camp Caper",
+    description: "Be a sneaky monkey and grab the campers' snacks!",
+    color: "from-emerald-500 to-lime-600",
+    component: MonkeyCamp3D,
+    featured: true,
+    isNew: true,
+    heroEmojis: ["🐒", "🍌", "⛺", "🛶"],
+    heroText:
+      "You are Sasquatch the monkey! Sneak into the camp, grab snacks, help your animal friends and don't let the rangers catch you! 🤫",
+    heroColor: "from-emerald-600 via-green-500 to-lime-500",
+  },
+  // Featured 3D plane racing!
   {
     id: "skyrace",
     name: "✈️ Sky Race 3D",
@@ -246,7 +270,7 @@ export default function GamesPage() {
 
   const newGames = games.filter(g => g.isNew && !g.featured);
   const originalGames = games.filter(g => !g.isNew);
-  const featuredGame = games.find(g => g.featured);
+  const featuredGames = games.filter(g => g.featured);
 
   return (
     <main className="min-h-screen overflow-hidden bg-ink">
@@ -323,12 +347,12 @@ export default function GamesPage() {
               </p>
             </div>
 
-            {/* Featured Game */}
-            {featuredGame && (
-              <div className="mb-8">
+            {/* Featured Games */}
+            {featuredGames.map((featuredGame) => (
+              <div key={featuredGame.id} className="mb-8">
                 <button
                   onClick={() => setActiveGame(featuredGame.id)}
-                  className="w-full bg-gradient-to-br from-sky-500 via-indigo-500 to-fuchsia-500 rounded-3xl p-6 md:p-8 shadow-2xl hover:shadow-blue-500/30 transform hover:scale-[1.02] transition-all duration-300 text-white text-center group relative overflow-hidden"
+                  className={`w-full bg-gradient-to-br ${featuredGame.heroColor ?? "from-sky-500 via-indigo-500 to-fuchsia-500"} rounded-3xl p-6 md:p-8 shadow-2xl hover:shadow-blue-500/30 transform hover:scale-[1.02] transition-all duration-300 text-white text-center group relative overflow-hidden`}
                 >
                   {/* Animated background effect */}
                   <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-1000"></div>
@@ -349,7 +373,7 @@ export default function GamesPage() {
                   </div>
                 </button>
               </div>
-            )}
+            ))}
 
             {/* New Games Section */}
             <div className="mb-8">

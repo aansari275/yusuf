@@ -34,3 +34,23 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/deployment) for more details.
+
+## Monkey Camp Caper (synced from Noor's site)
+
+The 3D game **Monkey Camp Caper** (`app/components/games/MonkeyCamp3D.tsx` and
+`app/components/games/monkeyCamp/**`) is written and polished in the
+`noor-fatima-website` repo and copied here by a script. **Do not edit those files here**:
+change the game in the other repo, then re-run the sync from this repo's root:
+
+```bash
+npm ci                                   # once: the sync uses this repo's tailwindcss to check classes
+node scripts/sync-monkey-camp.mjs        # source defaults to ../noor-fatima-website
+node scripts/sync-monkey-camp.mjs --source /path/to/noor-fatima-website
+node scripts/sync-monkey-camp.mjs --check   # writes nothing, exits 1 if the copy is out of date
+```
+
+The script copies the engine files byte-for-byte except for documented mechanical
+transforms (localStorage prefix `yusuf:monkey-camp`, a local stand-in for Noor's online
+leaderboard hook, and Tailwind classes mapped to this site's fonts and colours; add `--table`
+to print the class map). It fails loudly, naming the problem, if the source changed in a way
+it does not understand. Then run `npx tsc --noEmit && npm run build` and commit.
