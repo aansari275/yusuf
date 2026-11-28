@@ -84,7 +84,7 @@ export const VALLEY_ROAD = { x0: 60, x1: 90, z: 0, w: 4 };
 export const KART_ROAD: XZ[] = [[2, -3], [32, -3], [VALLEY_ROAD.x0, VALLEY_ROAD.z], [VALLEY_ROAD.x1, VALLEY_ROAD.z]];
 
 /** The signpost at the camp's big crossroads (boards point home, to the lake and to the kart track). */
-export const HUB_SIGN = { x: 4.6, z: -5.6 };
+export const HUB_SIGN = { x: -0.6, z: -4.8 };
 
 /** Prefix for every localStorage key the game uses (features append ":kart", ":treasure", …). */
 export const SAVE_PREFIX = "yusuf:monkey-camp";

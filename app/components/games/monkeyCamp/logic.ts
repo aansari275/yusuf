@@ -228,6 +228,30 @@ export function newGame(savedBadges: string[] = []): GameState {
   };
 }
 
+/** Things you own that are kept between games (saved by the engine as `${SAVE_PREFIX}:stuff`). */
+export interface Stuff {
+  clothes: ClothesId[];
+  rod: boolean;
+  shovel: boolean;
+}
+
+/** Reads saved stuff (JSON text). Anything odd is ignored, so a broken save just starts fresh. */
+export function parseStuff(raw: string | null | undefined): Stuff {
+  const out: Stuff = { clothes: [], rod: false, shovel: false };
+  try {
+    const v = raw ? JSON.parse(raw) : null;
+    if (!v || typeof v !== "object") return out;
+    if (Array.isArray(v.clothes)) {
+      for (const c of v.clothes) if (SHOP.some((x) => x.id === c) && !out.clothes.includes(c)) out.clothes.push(c);
+    }
+    out.rod = v.rod === true;
+    out.shovel = v.shovel === true;
+  } catch {
+    /* bad JSON: start fresh */
+  }
+  return out;
+}
+
 export const has = (s: GameState, c: ClothesId) => s.clothes.includes(c);
 export const bagMax = (s: GameState) => (has(s, "backpack") ? 7 : 4);
 export const disguise = (s: GameState) => (has(s, "hat") ? 1 : 0) + (has(s, "shirt") ? 1 : 0);

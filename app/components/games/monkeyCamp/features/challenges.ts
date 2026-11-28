@@ -39,7 +39,7 @@ const CROSS = { x: 2, z: -8 };
 const PIP_YAW = Math.atan2(CROSS.x - PIP.x, CROSS.z - PIP.z);
 /** The dash starts and ends right in front of Pip. */
 const DASH_FROM = { x: PIP.x + Math.sin(PIP_YAW) * 1.4, z: PIP.z + Math.cos(PIP_YAW) * 1.4 };
-const PIP_SIGN = { x: PIP.x + Math.cos(PIP_YAW) * 1.7, z: PIP.z - Math.sin(PIP_YAW) * 1.7 };
+const PIP_SIGN = { x: PIP.x + Math.cos(PIP_YAW) * 2.7, z: PIP.z - Math.sin(PIP_YAW) * 2.7 };
 
 const MEDAL_NAME: Record<MedalId, string> = { bronze: "Bronze", silver: "Silver", gold: "Gold" };
 const MEDAL_BG: Record<MedalId, string> = { bronze: "#b8733a", silver: "#8d99a6", gold: "#e0a800" };
@@ -192,7 +192,8 @@ export const challenges: FeatureFactory = (ctx) => {
       const k = isNext ? 1 + Math.sin(t * 5) * 0.08 : 0.8;
       g.ring.scale.set(k, k, k);
       g.num.scale.setScalar(isNext ? 1.3 : 0.75);
-      g.num.position.y = (a.kind === "swim" ? 2.4 : 3.3) + (isNext ? Math.sin(t * 3) * 0.15 : 0);
+      // (low on the pole, so the number isn't hidden behind the banner at the top of the screen)
+      g.num.position.y = (a.kind === "swim" ? 1.7 : 1.5) + (isNext ? Math.sin(t * 3) * 0.15 : 0);
       g.buoys.position.y = Math.sin(t * 2 + i) * 0.05;
       g.flag.rotation.y = Math.sin(t * 2.5 + i) * 0.15;
     });
@@ -640,6 +641,11 @@ export const challenges: FeatureFactory = (ctx) => {
         hideCourse();
       }
       updateCourse(dt);
+      // The "Best: …" labels float right in front of the camera at the start line: hide them mid-challenge
+      for (const k of ORDER) {
+        const b = boardLabels[k];
+        if (b) b.s.visible = !active;
+      }
       // Pip: idle, then waves when the monkey comes close
       if (pip) {
         const M = ctx.player;

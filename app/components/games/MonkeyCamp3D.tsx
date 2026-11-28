@@ -411,8 +411,8 @@ export default function MonkeyCamp3D() {
 
   const stop = (e: ReactPointerEvent) => e.stopPropagation();
 
-  const pill = "font-rounded font-extrabold text-white bg-black/45 backdrop-blur-sm rounded-full px-3 py-1 text-sm shadow whitespace-nowrap";
-  const iconBtn = "font-rounded font-extrabold text-white bg-black/45 backdrop-blur-sm rounded-full w-9 h-9 shadow flex items-center justify-center shrink-0";
+  const pill = "font-rounded font-extrabold text-white bg-black/45 backdrop-blur-sm rounded-full px-2.5 sm:px-3 py-1 text-sm shadow whitespace-nowrap";
+  const iconBtn = "font-rounded font-extrabold text-white bg-black/45 backdrop-blur-sm rounded-full w-8 h-8 sm:w-9 sm:h-9 shadow flex items-center justify-center shrink-0";
   const bigBtn = "select-none touch-none rounded-full font-rounded font-extrabold shadow-lg active:scale-95 transition-transform border-2 border-white/40";
   const yellowBtn = "font-rounded font-extrabold text-ink bg-sun rounded-full px-5 py-2 shadow hover:scale-105 transition-transform";
   const whiteBtn = "font-rounded font-extrabold text-ink bg-white rounded-full px-5 py-2 shadow hover:scale-105 transition-transform";
@@ -502,7 +502,7 @@ export default function MonkeyCamp3D() {
         className={
           full
             ? "fixed inset-0 z-[100] bg-black select-none"
-            : "relative w-full aspect-[4/3] sm:aspect-video rounded-2xl overflow-hidden bg-black shadow-xl select-none"
+            : "relative w-full aspect-[4/5] min-[480px]:aspect-[4/3] sm:aspect-video rounded-2xl overflow-hidden bg-black shadow-xl select-none"
         }
         style={{ touchAction: "none", WebkitUserSelect: "none" }}
         onPointerDown={dragStart}
@@ -546,7 +546,7 @@ export default function MonkeyCamp3D() {
                   </div>
                   <span className={`${pill} ${isNight ? "bg-indigo-900/70" : ""}`}>{isNight ? "🌙" : hud.night > 0.05 ? "🌅" : "☀️"} Day {hud.day}</span>
                 </div>
-                {nextTry && !tipsOff && !hud.banner && (
+                {nextTry && !tipsOff && !hud.banner && !hud.statusText && (
                   <div className="flex items-stretch max-w-[15rem] sm:max-w-[17rem] pointer-events-auto" onPointerDown={stop}>
                     <button
                       type="button"
@@ -567,7 +567,7 @@ export default function MonkeyCamp3D() {
                   </div>
                 )}
               </div>
-              <div className="flex gap-1.5 pointer-events-auto" onPointerDown={stop}>
+              <div className="flex gap-1 sm:gap-1.5 pointer-events-auto" onPointerDown={stop}>
                 <button type="button" aria-label="Map" onClick={openMap} className={iconBtn}>🗺️</button>
                 <button type="button" aria-label="Badges" onClick={openBadges} className={iconBtn}>🏅</button>
                 <button type="button" aria-label={muted ? "Unmute" : "Mute"} onClick={toggleMute} className={iconBtn}>
@@ -585,7 +585,7 @@ export default function MonkeyCamp3D() {
             </div>
 
             {/* Banner, status + toasts */}
-            <div className="pointer-events-none absolute top-[6.5rem] sm:top-12 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 w-[min(92%,22rem)]">
+            <div className="pointer-events-none absolute top-[8.25rem] sm:top-12 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 w-[min(92%,22rem)]">
               {hud.banner && (
                 <div className="font-rounded font-extrabold text-ink bg-sun/95 rounded-2xl px-4 py-1.5 shadow-lg text-center">
                   <div className="text-base leading-tight">{hud.banner.title}</div>
@@ -901,23 +901,21 @@ export default function MonkeyCamp3D() {
             onPointerDown={stop}
             wide
             footer={
-              <div className="flex justify-center">
+              <div className="flex flex-wrap gap-2 justify-center items-center">
+                {(["camp", "big"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setMapView(v)}
+                    className={`font-rounded font-extrabold rounded-full px-4 py-1.5 ${mapView === v ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
+                  >
+                    {v === "camp" ? "🏕️ Camp" : "🗺️ Big map"}
+                  </button>
+                ))}
                 <button type="button" className={yellowBtn} onClick={closeMap}>Back to the game</button>
               </div>
             }
           >
-            <div className="flex gap-2 justify-center mb-1.5">
-              {(["camp", "big"] as const).map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => setMapView(v)}
-                  className={`font-rounded font-extrabold rounded-full px-4 py-1 ${mapView === v ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
-                >
-                  {v === "camp" ? "🏕️ Camp" : "🗺️ Big map"}
-                </button>
-              ))}
-            </div>
             <CampMap data={engineRef.current.mapData()} marks={hud.mapMarks} me={hud.me} night={isNight} view={mapView} />
           </Overlay>
         )}
@@ -934,15 +932,16 @@ export default function MonkeyCamp3D() {
 
         {/* Menu */}
         {phase === "menu" && (
-          <div className="absolute inset-0 flex [align-items:safe_center] justify-center bg-gradient-to-b from-black/20 via-black/40 to-black/70 p-4 overflow-y-auto">
-            <div className="text-center max-w-lg">
-              <div className="text-5xl sm:text-6xl mb-1">🐒</div>
-              <h2 className="font-rounded font-black text-3xl sm:text-5xl text-white drop-shadow-lg">Monkey Camp Caper</h2>
-              <p className="font-rounded font-semibold text-white/90 mt-2 text-sm sm:text-base">
+          // (m-auto on the inner box, not items-center: centred flex content taller than the frame gets its top cut off)
+          <div className="absolute inset-0 flex bg-gradient-to-b from-black/20 via-black/40 to-black/70 p-3 sm:p-4 overflow-y-auto">
+            <div className="m-auto text-center max-w-lg">
+              <div className="text-5xl sm:text-6xl mb-1 [@media(max-height:480px)]:hidden">🐒</div>
+              <h2 className="font-rounded font-black text-3xl sm:text-5xl [@media(max-height:480px)]:text-3xl text-white drop-shadow-lg">Monkey Camp Caper</h2>
+              <p className="font-rounded font-semibold text-white/90 mt-2 text-sm sm:text-base [@media(max-height:480px)]:text-sm [@media(max-height:480px)]:mt-1">
                 You are <b>Sasquatch</b> the monkey! Sneak into the campsite, steal snacks to eat, and do jobs for your
                 animal friends. Watch out for the rangers!
               </p>
-              <ul className="font-rounded font-semibold text-white/85 text-xs sm:text-sm mt-2 space-y-0.5">
+              <ul className="hidden min-[480px]:block font-rounded font-semibold text-white/85 text-xs sm:text-sm mt-2 space-y-0.5 [@media(max-height:480px)]:hidden">
                 <li>🍎 Steal snacks to fill your tummy · 🎁 sell stuff to Hazel the squirrel</li>
                 <li>🤫 Sneak and 🌿 hide in bushes · 👒 a hat + shirt fools campers (not rangers!)</li>
                 <li>🎣 Fish with Otis the Otter · 🛶 paddle the canoe · 🏆 win medals in races</li>
@@ -952,7 +951,7 @@ export default function MonkeyCamp3D() {
               <button
                 type="button"
                 onClick={startGame}
-                className="mt-4 font-rounded font-extrabold text-ink text-xl bg-sun rounded-full px-8 py-3 shadow-lg hover:scale-105 transition-transform"
+                className="mt-4 [@media(max-height:480px)]:mt-2 font-rounded font-extrabold text-ink text-xl bg-sun rounded-full px-8 py-3 shadow-lg hover:scale-105 transition-transform"
               >
                 Start Sneaking 🐾
               </button>
@@ -965,10 +964,10 @@ export default function MonkeyCamp3D() {
 
         {/* Game over */}
         {phase === "over" && (
-          <div className="absolute inset-0 flex [align-items:safe_center] justify-center bg-black/60 p-4 overflow-y-auto">
-            <div className="text-center max-w-md">
-              <div className="text-5xl mb-1">🌙</div>
-              <h2 className="font-rounded font-black text-3xl sm:text-4xl text-white">The adventure is over!</h2>
+          <div className="absolute inset-0 flex bg-black/60 p-3 sm:p-4 overflow-y-auto">
+            <div className="m-auto text-center max-w-md">
+              <div className="text-5xl mb-1 [@media(max-height:480px)]:text-3xl">🌙</div>
+              <h2 className="font-rounded font-black text-3xl sm:text-4xl [@media(max-height:480px)]:text-2xl text-white">The adventure is over!</h2>
               <div className="flex gap-2 justify-center flex-wrap mt-3">
                 <span className={pill}>⭐ {result.points} points</span>
                 <span className={pill}>🎁 {result.steals} stolen</span>
@@ -1128,7 +1127,18 @@ const MAP_VIEWS = {
 /** Top-down map drawn from the engine's real layout. North (-z) is up. */
 function CampMap({ data, marks, me, night, view }: { data: MapData; marks: MapMark[]; me: Hud["me"]; night: boolean; view: "camp" | "big" }) {
   const V = MAP_VIEWS[view];
-  const k = V.k;
+  // Text and icons keep a readable size on a small phone: scale up when the map is drawn small
+  const ref = useRef<SVGSVGElement>(null);
+  const [px, setPx] = useState(480);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setPx(el.getBoundingClientRect().width || 480));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const upp = (V.x1 - V.x0) / Math.max(120, px); // map units per screen pixel
+  const k = Math.max(V.k, (10.5 * upp) / 3);
   const pad = 3.5 * k;
   const cl = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
   const inView = (x: number, z: number) => x > V.x0 + pad && x < V.x1 - pad && z > V.z0 + pad && z < V.z1 - pad;
@@ -1174,8 +1184,9 @@ function CampMap({ data, marks, me, night, view }: { data: MapData; marks: MapMa
   const cf = data.camp;
   return (
     <svg
+      ref={ref}
       viewBox={`${V.x0} ${V.z0} ${V.x1 - V.x0} ${V.z1 - V.z0}`}
-      className="w-full max-h-[62vh] [@media(max-height:480px)]:max-h-[52vh] rounded-2xl"
+      className="w-full max-h-[56vh] [@media(max-height:480px)]:max-h-[68vh] rounded-2xl"
       role="img"
       aria-label={view === "big" ? "Big map: the camp, the kart track and the wild" : "Map of the camp"}
     >
@@ -1184,7 +1195,7 @@ function CampMap({ data, marks, me, night, view }: { data: MapData; marks: MapMa
         <>
           <rect x={-cf} y={-cf} width={cf * 2} height={cf * 2} rx={4} fill={C.camp} stroke={C.edge} strokeWidth={1.6} strokeDasharray="3 3" />
           {[[-86, -60], [-86, 30], [-30, 86], [40, -86], [80, 60], [160, -70], [160, 70], [100, -84]].map(([x, z], i) => emoji("🌲", x, z, 7, `t${i}`, 0.8))}
-          <text x={0} y={84} fontSize={5} textAnchor="middle" dominantBaseline="central" fill="#fff" stroke="#000" strokeWidth={0.8} paintOrder="stroke" fontFamily="sans-serif" fontWeight="bold">
+          <text x={0} y={84} fontSize={Math.min(7, 2.9 * k)} textAnchor="middle" dominantBaseline="central" fill="#fff" stroke="#000" strokeWidth={0.8} paintOrder="stroke" fontFamily="sans-serif" fontWeight="bold">
             🌲 The wild goes on and on! 🌲
           </text>
         </>
@@ -1234,7 +1245,7 @@ function CampMap({ data, marks, me, night, view }: { data: MapData; marks: MapMa
             <path d="M0,-4 L2.6,1 L-2.6,1 Z" fill="#ff3b3b" stroke="#fff" strokeWidth={0.7} />
           </g>
         )}
-        <text y={-5.5} fontSize={3.2} textAnchor="middle" fill="#fff" stroke="#000" strokeWidth={0.6} paintOrder="stroke" fontFamily="sans-serif" fontWeight="bold">
+        <text y={-5.5} fontSize={3.2} textAnchor={inside ? "middle" : mx > V.x1 - 25 * k ? "end" : mx < V.x0 + 25 * k ? "start" : "middle"} fill="#fff" stroke="#000" strokeWidth={0.6} paintOrder="stroke" fontFamily="sans-serif" fontWeight="bold">
           {inside ? "You" : "You are this way"}
         </text>
       </g>

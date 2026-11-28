@@ -810,7 +810,6 @@ export const treasure: FeatureFactory = (ctx) => {
         const k = Math.min(1, digging.t / DIG_TIME);
         const n = Math.round(k * 5);
         if (!h.banner) h.banner = { title: "Digging… ⛏️", progress: "🟫".repeat(n) + "⬜".repeat(5 - n) };
-        if (!h.status) h.status = "⛏️ Digging…";
       } else if (s().shovel && !ctx.modeId() && !ctx.activity && ctx.phase !== "menu") {
         if (hint.level === "here") {
           if (!h.status) h.status = "⭐ RIGHT HERE! Tap Dig ⛏️";
