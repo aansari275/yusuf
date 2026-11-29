@@ -5,27 +5,37 @@ import {
   GEO, Scenery, animateMonkey, animateMonkeySit, animateMonkeySwim, animatePerson, bake, bush, campChair, campfire, cooler,
   disposeModels, unbake, grill, logSeat, makeBear, makeDuck, makeItem, makeMonkey, makePerson, makeSquirrel, mat, mulberry32,
   picnicTable, pineTree, rock, roundTree, rv, tent,
+  ART_UNIFORMS, ShadowCrowd, blobShadow, dirtPatch, flowerClump, glowMaterial, grassTuft, lanternPost, logCabin, shadowFollowers, signPost, storyFern,
+  storyMaterial, storyPath,
 } from "./models";
 import type { Monkey, Person } from "./models";
 import {
-  BADGES, DAY_LEN, GIVERS, GIVER_IDS, GUIDE, ITEMS, parseStuff,
-  accept, addToBag, bagMax, buy, canDeliver, carryingLoot, checkBadges, currentJob, deliver, disguise, eatAtHome,
-  eatOne, giverFinished, has, haveCount, isFish, isFood, loseLife, needCount, newGame, nextDay, nightAmount, seeRate,
-  sell, sleep, tickHunger, viewRange, wantedItems,
+  BADGES, DAY_LEN, GIVERS, GIVER_IDS, HIDE_SPOT_DIST, ITEMS, SHOP as CLOTHES, STEP_EVERY, VIEW, parseStuff,
+  accept, addToBag, applyGameSave, bagMax, eatItem, extraSlots, footstepLoud, gameSave, hears, investigateSpot, parseSettings, bedtime, buy, canDeliver, carryingLoot, checkBadges, currentJob, deliver, disguise, doorBlock, eatAtHome,
+  eatOne, giverFinished, has, haveCount, hazelSellAll, isFood, loseLife, needCount, newGame, nextDay, nightAmount, owns, seeRate,
+  sellToHazel, sleep, tickHunger, toggleWear, travelBlock, viewRange, wantedItems,
 } from "./logic";
-import type { Badge, BuyResult, ClothesId, GameState, GiverId, ItemKind, Job, Watcher } from "./logic";
+import type { Badge, BuyResult, ClothesId, GameSave, GameState, GiverId, ItemKind, Job, Settings, Stuff, Watcher } from "./logic";
 import {
-  BOUND, CAMPS, CAMP_FLAT, CAVE, DOCK, GIVER_POS, HOME, HUB_SIGN, PATHS, POND, RANGER_ROUTES, RVS, SAVE_PREFIX, SHOP, SHOP_SPOT, STATION,
+  BOUND, CAMPS, CAMP_FLAT, CAVE, DOCK, GIVER_POS, GLOBAL_KEYS, HOME, HUB_SIGN, PATHS, POND, RANGER_ROUTES, RVS, STATION, TOWN,
+  TOWN_ROAD, TREEHOUSE, TREEHOUSE_DOOR, TREE_SHOP, TREE_SHOP_DOOR, saveKey,
 } from "./layout";
 import type { XZ } from "./layout";
 import type {
-  Alt, Banner, Box, BuildKit, MapLine, SignBoard, Circle, ControlMode, Feature, FeatureContext, HudExtras, LakeApi, MapMark, MoveInfo,
-  NpcView, Reserve, ShopExtra, Target, TalkDialog,
+  Alt, BackpackPage, Banner, Box, BuildKit, MapLine, SignBoard, Circle, ControlMode, ExitReason, Feature, FeatureContext, GameEvent,
+  HomeDecor, HudExtras, InteriorDef, LakeApi, MapMark, MoveInfo, NpcView, Reserve, ShopExtra, Target, TalkDialog, TryIdea, WeatherLook,
 } from "./features";
+import { farClear } from "./farZones";
+import { RIVER, RIVER_BANK } from "./campLifeLogic";
+import { KART_VALLEY } from "./layout";
 import { FEATURES } from "./features/index";
+import { createInteriors } from "./interiors";
+import type { Room } from "./interiors";
+import { roomPush } from "./interiorLogic";
+import { HOME_ROOM, SHOP_ROOM, buildHomeRoom, buildShopRoom, buildTreeHouseOutside, buildTreeShopOutside } from "./rooms";
 
 export type Phase = "menu" | "playing" | "dialog" | "over";
-export type Status = "normal" | "sneaking" | "hidden" | "seen" | "chased" | "home";
+export type Status = "normal" | "sneaking" | "hidden" | "seen" | "chased" | "inside";
 
 export interface InputState {
   x: number; // -1 left … 1 right
@@ -33,6 +43,8 @@ export interface InputState {
   sneak: boolean;
   camL: boolean;
   camR: boolean;
+  /** The big action button (or Space / Enter) is held down. */
+  action?: boolean;
 }
 
 export interface JobLine {
@@ -62,6 +74,23 @@ export interface Hud {
   extra: string[];
   mapMarks: MapMark[];
   me: { x: number; z: number; yaw: number };
+  /** The room the monkey is in (null outdoors). */
+  inside: { id: string; title: string; emoji: string } | null;
+  /** In a control mode or a timed activity (race, canoe, digging…). */
+  busy: boolean;
+  /** Why map travel is not allowed right now (null = it is). */
+  noTravel: string | null;
+  /** Every second-button label (a mode's `alts`, else the one alt). alts[0] === alt. */
+  alts: string[];
+  /** Touch buttons the current control mode wants hidden. */
+  hide: ("sneak" | "eat")[];
+  /** How much someone who can SEE you suspects you, 0…1 (1 while chased), and who it is. */
+  seen: number;
+  seenBy: Watcher | null;
+  /** Someone HEARD you just now (1, fading to 0 over a couple of seconds). */
+  heard: number;
+  /** Rain, 0…1. */
+  rain: number;
 }
 
 export type Dialog = { type: "giver"; giver: GiverId } | { type: "shop" } | { type: "talk"; talk: TalkDialog; n: number };
@@ -74,7 +103,7 @@ export interface RunResult {
 }
 
 export type Tone = "good" | "bad" | "info";
-export type FlashKind = "caught" | "coin" | "sleep";
+export type FlashKind = "caught" | "coin" | "sleep" | "fade";
 
 export interface EngineCallbacks {
   onHud: (h: Hud) => void;
@@ -83,6 +112,8 @@ export interface EngineCallbacks {
   onBadge: (b: Badge) => void;
   /** text is set for "sleep" (e.g. "Day 2"). */
   onFlash: (kind: FlashKind, text?: string) => void;
+  /** A feature asked for the big map (ctx.openMap). */
+  onOpenMap?: () => void;
   onOver: (r: RunResult) => void;
 }
 
@@ -97,18 +128,37 @@ export interface MapData {
   lines: MapLine[];
   /** The flat camp square (the wild starts outside it). */
   camp: number;
+  /** Where the big map may send you (map travel stays inside). */
+  big: { x0: number; x1: number; z0: number; z1: number };
   camps: { x: number; z: number }[];
   rvs: { x: number; z: number }[];
+  /** Maple Town's flat square and the road down to it. */
+  town: { x0: number; x1: number; z0: number; z1: number };
+  townRoad: { x: number; z0: number; z1: number; w: number };
 }
 
 export interface Engine {
-  start: (savedBadges: string[]) => void;
+  /** New game, or carry on with a saved one (from the save slot). */
+  start: (savedBadges: string[], save?: GameSave | null) => void;
   toMenu: () => void;
   setMuted: (m: boolean) => void;
+  /** Change settings (saved straight away; shared by every slot). */
+  setSettings: (s: Partial<Settings>) => void;
+  settings: () => Settings;
   action: () => void;
-  /** The second button (hud.alt). */
-  alt: () => void;
+  /** A second button (hud.alts[i]; default the first). */
+  alt: (i?: number) => void;
   eat: () => void;
+  /** Eat the snack at bag index i. */
+  eatAt: (i: number) => void;
+  /** Leave the thing at bag index i behind. */
+  drop: (i: number) => void;
+  /** The game in progress, for the save slot. */
+  snapshot: () => GameSave;
+  /** Features' pages for the backpack screen. */
+  pages: () => BackpackPage[];
+  /** Features' extra "Things to try" (asked when needed). */
+  tries: () => TryIdea[];
   finish: () => void;
   closeDialog: () => void;
   /** Pick a button in a talk dialog. */
@@ -126,6 +176,10 @@ export interface Engine {
   sellAll: () => number;
   game: () => GameState;
   rotateCamera: (d: number) => void;
+  /** Map travel: zoom to a safe spot near (x, z). Returns null when it worked, else why not. */
+  travel: (x: number, z: number, near?: boolean) => string | null;
+  /** Why map travel is not allowed right now (null = it is). */
+  travelCheck: () => string | null;
   dispose: () => void;
 }
 
@@ -141,6 +195,21 @@ const CHAT_REACH = 2.4;
 const START_CLOCK = 0.03; // morning
 const WATER_GIVE_UP = 4; // seconds a chasing ranger waits at the shore
 const CAMP_EDGE = BOUND + 10; // rangers lose you out here
+// Ranger chases (home is not a safe zone any more, so these are tuned for escaping by bush or by running).
+// Monkey runs 5.4 m/s (4.05 when starving). Before: chase 4.7 m/s, sight 26 m, gives up after 2.5 s out of sight,
+// no out-running, spots a monkey in a bush within 2.2 m.
+const CHASE_SPEED = 4.4;
+const CHASE_SIGHT = 22; // how far a chasing ranger can keep sight of you
+const CHASE_LOSE = 2.0; // seconds out of sight before he gives up
+const OUTRUN_DIST = 16; // further than this…
+const OUTRUN_TIME = 1.5; // …for this long and he is out of puff
+const CATCH_DIST = 1.0;
+const DOOR_FADE = 0.22; // seconds of fade before going in / out / zooming
+/** Where map travel may go: the camp, the kart valley, Maple Town, the far places (farZones.ts) and the wild between. */
+export const TRAVEL_BIG = { x0: -250, x1: 205, z0: -535, z1: 225 };
+/** How long a ranger walks to a reported or heard spot before giving up and looking around (s). */
+const INVESTIGATE_MAX = 12;
+const NOISE_SHOW = 2.5; // seconds the "someone heard you" ear stays up
 
 interface Spot {
   x: number;
@@ -164,6 +233,7 @@ interface Npc extends NpcView {
   z: number;
   yaw: number;
   look: number; // extra head-turn while standing still
+  far: number; // seconds a chasing ranger has been far behind
   speed: number;
   sus: number;
   state: NpcState;
@@ -181,6 +251,7 @@ interface Npc extends NpcView {
   seenZ: number;
   rep: Npc | null; // ranger a camper runs to
   curious: number;
+  heard: number; // seconds since hearing a noise ("?" and a slower walk towards it)
   giftDay: number;
   cone: THREE.Mesh;
   coneMat: THREE.MeshBasicMaterial;
@@ -197,23 +268,33 @@ interface Giver {
 }
 
 const TIPS = [
-  "At night we campers go to sleep in our tents. Shh!",
+  "At *night* we campers go to sleep in our tents. Shh!",
   "The rangers still walk around at night, but they can't see very far in the dark.",
-  "Have you met Otis the Otter by the lake? He LOVES fish.",
+  "Have you met *Otis the Otter* by the lake? He LOVES fish.",
   "You can catch fish from the end of the dock, or from a canoe!",
   "Some fish only come out at night. They glow!",
-  "If a ranger chases you, jump in the lake! They hate getting wet.",
-  "Bushes are great for hiding. I hide in them during hide-and-seek!",
+  "If a ranger chases you, *jump in the lake*! They hate getting wet.",
+  "Rangers don't stop at your front door. If one chases you, hide in a bush or run!",
+  "*Bushes* are great for hiding. I hide in them during hide-and-seek!",
   "Hazel the Squirrel's shop sells clothes. I love your hat, by the way!",
   "Fish you catch yourself are yours. Nobody minds if you carry them.",
   "Tap the map button to see the whole camp.",
-  "When you're tired, go home and sleep in your treehouse.",
+  "When you're tired, go home and *sleep* in your tree house.",
+  "Hazel's shop is inside a *big hollow tree*. Look for the acorn sign!",
   "I heard Bruno the Bear is always hungry…",
-  "If a camper shouts MONKEY, they run to tell a ranger. Get away fast!",
+  "If a camper shouts MONKEY, they *run to tell a ranger*. Get away fast!",
+  "Rangers have really good ears! If you *run* near them they come and look. *Sneak* to tiptoe quietly.",
+  "When it *rains*, we campers hide in our tents. The rangers stay out, but they can't see as far.",
 ];
 const GIFTS: ItemKind[] = ["cookie", "apple", "marshmallow", "banana"];
 
 // ── Little canvas textures ──────────────────────────────────────────────────
+
+/** Font for signs and labels drawn on canvases (the shell sets the game's display font once it has loaded). */
+let LABEL_FONT = "sans-serif";
+export function setLabelFont(family: string) {
+  LABEL_FONT = family || "sans-serif";
+}
 
 function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
   const c = document.createElement("canvas");
@@ -250,7 +331,7 @@ export function badgeTex(symbol: string, bg: string, fg: string) {
     g.strokeStyle = "rgba(0,0,0,0.55)";
     g.stroke();
     g.fillStyle = fg;
-    g.font = "bold 80px sans-serif";
+    g.font = `bold 80px ${LABEL_FONT}`;
     g.textAlign = "center";
     g.textBaseline = "middle";
     g.fillText(symbol, 64, 70);
@@ -270,10 +351,10 @@ export function labelTex(text: string, bg: string, fg: string, w = 512, h = 128)
     g.fill();
     g.fillStyle = fg;
     let size = Math.floor(h * 0.5);
-    g.font = `bold ${size}px sans-serif`;
+    g.font = `bold ${size}px ${LABEL_FONT}`;
     const tw = g.measureText(text).width;
     if (tw > w * 0.88) size = Math.floor((size * w * 0.88) / tw);
-    g.font = `bold ${size}px sans-serif`;
+    g.font = `bold ${size}px ${LABEL_FONT}`;
     g.textAlign = "center";
     g.textBaseline = "middle";
     g.fillText(text, w / 2, h / 2 + 4);
@@ -323,11 +404,20 @@ function segDist(px: number, pz: number, a: XZ, b: XZ) {
 
 // Day / night colours
 const C = (h: number) => new THREE.Color(h);
-const SKY = [C(0x9fd4f5), C(0xf2b07e), C(0x14224a)];
-const FOG = [C(0xb9e0f5), C(0xe9b892), C(0x1b2b50)];
-const HEMI_SKY = [C(0xd8ecff), C(0x8ea6ff)];
-const HEMI_GROUND = [C(0x4f7a35), C(0x26344c)];
-const SUN_COL = [C(0xfff1d6), C(0xffb27a), C(0xa9bcff)];
+// Storybook light: by day the sun plus the sky light add up to exactly the painted colours (no tone mapping);
+// at night everything is tinted a deep blue-green and darker, with warm glows (fires, lanterns, windows).
+const SKY = [C(0xa8dcf2), C(0xf4bf8f), C(0x16323f)];
+const FOG = [C(0xc6e6ef), C(0xf0caa0), C(0x183a44)];
+const HEMI_SKY = [C(0xffffff), C(0x4f93b4)];
+const HEMI_GROUND = [C(0xd2dcc0), C(0x2c5866)];
+const SUN_COL = [C(0xfff6e4), C(0xffc79a), C(0x7fb2e6)];
+/** Day light strengths: lit face = (SUN_I + HEMI_I) / π = 1.0 × the colour. */
+const SUN_I = 1.9;
+const HEMI_I = 1.25;
+const GLOW_DAY = C(0xcfe7ef);
+const GLOW_NIGHT = C(0xffd77a);
+const SIGN_NIGHT = C(0x7d95a0);
+const WHITE = C(0xffffff);
 
 function blend3(out: THREE.Color, cols: THREE.Color[], n: number) {
   if (n < 0.5) out.copy(cols[0]).lerp(cols[1], n * 2);
@@ -343,9 +433,9 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   let pixelRatio = Math.min(window.devicePixelRatio || 1, mobile ? 1.25 : 2);
   renderer.setPixelRatio(pixelRatio);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Flat storybook colours: no tone mapping and no shadow maps (soft blob shadows are drawn instead)
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.shadowMap.enabled = false;
   renderer.domElement.style.display = "block";
   renderer.domElement.style.width = "100%";
   renderer.domElement.style.height = "100%";
@@ -359,17 +449,11 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   scene.fog = fog;
   const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 400);
 
-  const hemi = new THREE.HemisphereLight(0xd8ecff, 0x4f7a35, 1.5);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xd2dcc0, HEMI_I);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
-  const sunDir = new THREE.Vector3(0.45, 1, 0.3).normalize();
-  sun.castShadow = true;
-  const shadowSize = mobile ? 1024 : 2048;
-  sun.shadow.mapSize.set(shadowSize, shadowSize);
-  const sc = sun.shadow.camera;
-  sc.left = -32; sc.right = 32; sc.top = 32; sc.bottom = -32; sc.near = 1; sc.far = 150;
-  sun.shadow.bias = -0.0005;
-  sun.shadow.normalBias = 0.04;
+  const sun = new THREE.DirectionalLight(0xfff6e4, SUN_I);
+  // A fairly high sun from one side: flat ground is fully lit, the far sides of trees and walls get the soft darker tone
+  const sunDir = new THREE.Vector3(0.55, 0.8, 0.35).normalize();
   scene.add(sun, sun.target);
 
   const disposables: { dispose: () => void }[] = [];
@@ -377,6 +461,31 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     disposables.push(x);
     return x;
   };
+
+  // Shared marker textures
+  const TEX = {
+    q: keep(badgeTex("?", "#ffd93d", "#3a2a00")),
+    alarm: keep(badgeTex("!", "#ff3b3b", "#ffffff")),
+    job: keep(badgeTex("!", "#ffd93d", "#3a2a00")),
+    ready: keep(badgeTex("✓", "#3ddc84", "#ffffff")),
+    wait: keep(badgeTex("…", "#d9d9d9", "#333333")),
+    zz: keep(badgeTex("z", "#c9d6ff", "#26305e")),
+  };
+
+  function makeMarker(tex: THREE.Texture, scale: number) {
+    const m = keep(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+    const sp = new THREE.Sprite(m);
+    sp.scale.setScalar(scale);
+    sp.renderOrder = 10;
+    return { s: sp, m };
+  }
+
+  // ── Rooms you can go inside (their own scene, lights and camera) ──
+  const interiors = createInteriors({ keep, labelTex, makeMarker, tex: TEX, mobile });
+  let indoor: Room | null = null;
+  const IP = { x: 0, z: 0, yaw: 0, speed: 0 }; // the monkey's pose inside a room
+  let fadeT = 0; // > 0 while a door / travel fade plays
+  let fadeThen: (() => void) | null = null;
 
   // ── Ground height + world edge (features can change these) ──
   let groundFn: ((x: number, z: number) => number) | null = null;
@@ -390,15 +499,14 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   let stealing: { spot: Spot; t: number } | null = null;
   let target: Target | null = null;
   let altNow: Alt | null = null;
+  let altsNow: Alt[] = []; // every second-button (altsNow[0] is the main one)
   let camYaw = 0.85;
   let time = 0;
   let hudTimer = 0;
   let markerTimer = 0;
   let hungryWarned = false;
   let hired = START_RANGERS;
-  let birdTimer = 3;
   let hidden = false;
-  let inSafe = true;
   let mode: ControlMode | null = null;
   let swimming = false;
   let offLimitsTime = 0; // how long the monkey has been where rangers can't follow
@@ -413,11 +521,41 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   let curTalk: TalkDialog | null = null;
   let talkN = 0;
   let lakeApi: LakeApi | null = null;
+  let rain = 0; // 0 dry … 1 pouring (the weather feature sets it)
+  let sheltering = false; // rain > 0.5: campers are in their tents
+  let stepT = 0; // footstep noise timer
+  let heardT = 0; // > 0 while "someone heard you" shows
+  let hearExplained = false;
+  let featureStealing = false; // a feature says the monkey is stealing from it right now (ctx.setStealing)
+  /** Weather's multipliers for the lights and fog (ctx.weather.look). */
+  const wLook: WeatherLook = { ambient: 1, sun: 1, fogNear: 1, fogFar: 1 };
+  let fogBase = { near: 110, far: 170 };
+
+  // ── Settings (shared by every save slot) ──
+  const settings: Settings = (() => {
+    try {
+      return parseSettings(localStorage.getItem(GLOBAL_KEYS.settings));
+    } catch {
+      return parseSettings(null);
+    }
+  })();
+  const buzz = (ms: number | number[]) => {
+    if (settings.haptics && typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(ms);
+  };
 
   // ── Audio (all made with Web Audio, no sound files) ──
   let actx: AudioContext | null = null;
+  let masterGain: GainNode | null = null;
+  let musicGain: GainNode | null = null;
+  /** Sound effects go here (named `master` because every effect connects to it). */
   let master: GainNode | null = null;
   let muted = false;
+
+  function applyVolumes() {
+    if (masterGain) masterGain.gain.value = muted ? 0 : 0.7;
+    if (master) master.gain.value = settings.sound ? 1 : 0;
+    if (musicGain) musicGain.gain.value = settings.music ? 1 : 0;
+  }
 
   function initAudio() {
     if (actx) {
@@ -427,9 +565,13 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
     actx = new AC();
+    masterGain = actx.createGain();
+    masterGain.connect(actx.destination);
     master = actx.createGain();
-    master.gain.value = muted ? 0 : 0.7;
-    master.connect(actx.destination);
+    master.connect(masterGain);
+    musicGain = actx.createGain();
+    musicGain.connect(masterGain);
+    applyVolumes();
   }
 
   function tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) {
@@ -489,14 +631,6 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       noise(0.09, 1800, 0.35);
       noise(0.09, 1800, 0.35, 0.15);
       noise(0.09, 1800, 0.35, 0.3);
-    },
-    chirp: () => {
-      const f = 2400 + Math.random() * 1200;
-      tone("sine", f, f * 1.4, 0.07, 0.035);
-      tone("sine", f * 1.1, f * 1.5, 0.07, 0.03, 0.11);
-    },
-    cricket: () => {
-      for (let k = 0; k < 3; k++) tone("square", 4200, 4300, 0.03, 0.012, k * 0.06);
     },
     talk: () => tone("triangle", 600, 750, 0.08, 0.1),
     error: () => tone("square", 220, 180, 0.15, 0.06),
@@ -567,6 +701,23 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   let rangers: Npc[] = [];
   const isChased = () => rangers.some((r) => r.state === "chase");
 
+  // ── Things you own, kept between games in this save slot (clothes, tools, extra bag slots, decorations) ──
+  function loadStuff(): Stuff {
+    try {
+      return parseStuff(localStorage.getItem(saveKey("stuff")));
+    } catch {
+      return parseStuff(null);
+    }
+  }
+  let stuff: Stuff = loadStuff();
+  function writeStuff() {
+    try {
+      localStorage.setItem(saveKey("stuff"), JSON.stringify(stuff));
+    } catch {
+      /* private mode */
+    }
+  }
+
   // ── The context every feature gets ──
   const ctx: FeatureContext = {
     get s() { return s; },
@@ -588,9 +739,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     fogColor,
     toast,
     sfx,
-    vibrate: (ms) => {
-      if (navigator.vibrate) navigator.vibrate(ms);
-    },
+    vibrate: (ms) => buzz(ms),
     flash: (k) => cb.onFlash(k),
     badges: () => badges(),
     pushHud: () => pushHud(),
@@ -615,7 +764,29 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     },
     isChased,
     npcs: () => npcs,
-    atHome: () => inSafe,
+    atHome: () => indoor?.def.id === "home",
+    interiors: {
+      add: (d) => interiors.add(d),
+      get: (id) => interiors.get(id)?.def ?? null,
+      list: () => interiors.list(),
+    },
+    enterInterior: (id) => enterInterior(id),
+    exitInterior: () => exitInterior("door"),
+    get indoors() { return indoor?.def.id ?? null; },
+    indoorPlayer: IP,
+    travelTo: (x, z) => travel(x, z, false) === null,
+    travelWhy: (x, z) => travel(x, z, false),
+    openMap: () => {
+      if (phase !== "playing" && phase !== "dialog") return;
+      if (curTalk) closeDialog();
+      cb.onOpenMap?.();
+    },
+    emit: (e) => emit(e),
+    alarm: (x, z) => raiseAlarm(x, z),
+    setStealing: (on) => {
+      featureStealing = !!on;
+    },
+    noSpawn: (x, z) => noSpawn(x, z),
     talk: (d) => openTalk(d),
     closeTalk: () => closeDialog(),
     setMode: (m) => {
@@ -644,7 +815,60 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     provideLake: (api) => {
       lakeApi = api;
     },
+    bag: {
+      addSlots: (id, n) => {
+        if (stuff.slots[id] || !(n > 0)) return;
+        stuff.slots[id] = Math.min(10, Math.floor(n));
+        s.extraSlots = extraSlots(stuff);
+        writeStuff();
+        pushHud();
+      },
+      extra: () => extraSlots(stuff),
+    },
+    home: {
+      addDecor: (def) => {
+        decorDefs.set(def.id, def);
+        buildDecor(def.id);
+      },
+      own: (id) => {
+        if (stuff.decor.includes(id)) return;
+        stuff.decor.push(id);
+        writeStuff();
+        buildDecor(id);
+      },
+      owns: (id) => stuff.decor.includes(id),
+    },
+    actionHeld: () => !!input.action && (phase === "playing" || phase === "dialog"),
+    noise: (x, z, loud) => {
+      makeNoise(x, z, loud, Math.hypot(x - M.x, z - M.z) < 6);
+    },
+    get settings() { return settings; },
+    audio: () => (actx && musicGain && master ? { ac: actx, music: musicGain, sound: master } : null),
+    weather: {
+      get rain() { return rain; },
+      set: (r: number) => {
+        rain = clamp(Number.isFinite(r) ? r : 0, 0, 1);
+      },
+      look: (l: WeatherLook) => {
+        const ok = (v: number, lo: number, hi: number) => clamp(Number.isFinite(v) ? v : 1, lo, hi);
+        wLook.ambient = ok(l.ambient, 0.2, 2.5);
+        wLook.sun = ok(l.sun, 0, 2.5);
+        wLook.fogNear = ok(l.fogNear, 0.05, 2);
+        wLook.fogFar = ok(l.fogFar, 0.2, 2);
+      },
+    },
   };
+
+  // ── Tree-house decorations (built into the home room once you own them) ──
+  const decorDefs = new Map<string, HomeDecor>();
+  const decorBuilt = new Set<string>();
+  let homeReady = false;
+  function buildDecor(id: string) {
+    const d = decorDefs.get(id);
+    if (!homeReady || !d || decorBuilt.has(id) || !stuff.decor.includes(id)) return;
+    decorBuilt.add(id);
+    interiors.extend("home", (k) => d.build(k));
+  }
 
   for (const make of FEATURES) features.push(make(ctx));
   const extraBadges: Badge[] = features.flatMap((f) => f.badges ?? []);
@@ -655,32 +879,37 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   // ── Static world ──
   const spots: Spot[] = [];
   const fires: THREE.Object3D[] = [];
+  // Flat cartoon flames (always bright)
+  const flameMats = [keep(new THREE.MeshBasicMaterial({ color: 0xff8a2a })), keep(new THREE.MeshBasicMaterial({ color: 0xffd84a }))];
   const S = new Scenery();
   const rnd = mulberry32(2026);
   const world = { ground: true, border: true, fogNear: 55, fogFar: 150, camFar: 400 };
 
-  for (const line of allPaths) {
-    for (let i = 0; i < line.length - 1; i++) {
-      const [ax, az] = line[i];
-      const [bx, bz] = line[i + 1];
-      const len = Math.hypot(bx - ax, bz - az);
-      S.add(GEO.box, 0xc29a62, (ax + bx) / 2, 0.015, (az + bz) / 2, 2.6, 0.03, len + 2.4, Math.atan2(bx - ax, bz - az));
-    }
+  // Sandy storybook paths with wobbly edges (their own random numbers, so the camp layout below stays the same)
+  {
+    const pr = mulberry32(31);
+    for (const line of allPaths) storyPath(S, line, 2.6, pr, (x, z) => groundHeight(x, z));
   }
   const nearPath = (x: number, z: number, d: number) =>
     allPaths.some((line) => line.some((p, i) => i < line.length - 1 && segDist(x, z, p, line[i + 1]) < d));
 
   // Campsites
   for (const c of CAMPS) {
+    {
+      // Worn dirt round the fire, and a lantern that glows at night
+      const dr = mulberry32(Math.round(c.x * 13 + c.z * 7));
+      dirtPatch(S, c.x + 0.3, c.z - 0.2, 5.4, dr);
+      lanternPost(S, c.x - 5.6, c.z + 0.4);
+    }
     tent(S, c.x - 3.5, c.z - 3, 0, c.tent);
     circles.push({ x: c.x - 3.5, z: c.z - 3, r: 1.7, los: true });
     campfire(S, c.x, c.z);
     circles.push({ x: c.x, z: c.z, r: 0.85, los: false });
     const fire = new THREE.Group();
-    const flameA = new THREE.Mesh(GEO.cone, mat(0xff7a1a, { emissive: 1.4 }));
+    const flameA = new THREE.Mesh(GEO.cone, flameMats[0]);
     flameA.scale.set(0.6, 0.9, 0.6);
     flameA.position.y = 0.45;
-    const flameB = new THREE.Mesh(GEO.cone, mat(0xffd23f, { emissive: 1.6 }));
+    const flameB = new THREE.Mesh(GEO.cone, flameMats[1]);
     flameB.scale.set(0.35, 0.6, 0.35);
     flameB.position.y = 0.35;
     fire.add(flameA, flameB);
@@ -703,6 +932,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
 
   // RV park
   for (const r of RVS) {
+    dirtPatch(S, r.x + 3.5, r.z, 6, mulberry32(Math.round(r.x * 5 + r.z)));
     rv(S, r.x, r.z, 0, r.stripe);
     boxes.push({ x: r.x, z: r.z, hw: 1.6, hd: 4.1, los: true });
     picnicTable(S, r.x + 4.6, r.z + 2, Math.PI / 2);
@@ -721,15 +951,15 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   // Ranger station
   {
     const { x, z } = STATION;
-    S.add(GEO.box, 0x8a5a33, x, 1.6, z, 8, 3.2, 6);
-    S.add(GEO.tent, 0x3d5129, x, 4.2, z, 7.4, 2, 9.4, Math.PI / 4, 0, 0);
-    S.add(GEO.box, 0x5a3a20, x, 1.1, z + 3.01, 1.3, 2.2, 0.06);
-    for (const sx of [-1, 1]) S.add(GEO.box, 0xbfe3f5, x + sx * 2.6, 1.9, z + 3.01, 1.4, 1, 0.06);
+    // A log cabin with a shingle roof (same 8 × 6 m footprint), its porch and the flag pole
+    dirtPatch(S, x, z + 4.5, 5.5, mulberry32(808));
+    logCabin(S, x, z, 7.6, 5.6, 0, 3.2);
     S.add(GEO.box, 0xa0703f, x, 0.15, z + 4.2, 8.4, 0.3, 2.4);
     S.add(GEO.box, 0xa0703f, x + 2.5, 0.5, z + 4.6, 1.8, 0.1, 0.6);
     for (const sx of [-1, 1]) S.add(GEO.box, 0x7a5232, x + 2.5 + sx * 0.8, 0.35, z + 4.6, 0.1, 0.4, 0.5);
     S.add(GEO.cyl, 0xcfcfcf, x + 6, 3, z + 5, 0.12, 6, 0.12);
     S.add(GEO.box, 0x3a86ff, x + 6.6, 5.4, z + 5, 1.2, 0.8, 0.04);
+    S.blob(x + 6, 0, z + 5, 0.4);
     boxes.push({ x, z, hw: 4, hd: 3, los: true });
     circles.push({ x: x + 6, z: z + 5, r: 0.3, los: false });
     spots.push(
@@ -738,38 +968,13 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     );
   }
 
-  // Sasquatch's treehouse
+  // Sasquatch's little tree house and Hazel's hollow-tree shop (both can be gone into: see the rooms below)
   {
-    const tx = HOME.x - 4.5;
-    const tz = HOME.z + 3.5;
-    S.add(GEO.cyl, 0x6b4428, tx, 3, tz, 2.4, 6, 2.4);
-    S.add(GEO.cyl, 0x8a5a33, tx, 3.6, tz, 7, 0.3, 7);
-    S.add(GEO.box, 0xc28a4a, tx, 4.9, tz, 3.2, 2.3, 3);
-    S.add(GEO.tent, 0xb5432a, tx, 6.8, tz, 4.6, 1.6, 4.6, Math.PI / 4);
-    S.add(GEO.box, 0x3a2416, tx + 1.61, 4.6, tz, 0.05, 1.5, 0.9);
-    S.add(GEO.ball, 0x3f8f3a, tx, 9, tz, 8, 4.5, 8);
-    S.add(GEO.ball, 0x4a9e42, tx + 2.5, 8.2, tz + 1.5, 4.5, 3.5, 4.5);
-    for (const sx of [-1, 1]) S.add(GEO.cyl, 0x7a5232, tx + 3.6, 1.8, tz + sx * 0.5, 0.12, 3.8, 0.12, 0, 0, 0.25);
-    for (let k = 0; k < 6; k++) S.add(GEO.box, 0x7a5232, tx + 4.1 - k * 0.15, 0.4 + k * 0.6, tz, 0.12, 0.08, 1);
-    for (let k = 0; k < 4; k++) S.add(GEO.sphere, 0xffe135, tx + 1.6, 5.6 - k * 0.1, tz - 1.8 + k * 0.15, 0.18, 0.5, 0.18, 0, 0.4);
-    circles.push({ x: tx, z: tz, r: 1.4, los: true });
-  }
-
-  // Hazel's shop
-  {
-    const { x, z } = SHOP;
-    S.add(GEO.box, 0xa0703f, x, 0.55, z + 1, 4.4, 1.1, 0.9);
-    S.add(GEO.box, 0x7a5232, x, 1.6, z - 1, 4.4, 3.2, 0.2);
-    for (const sx of [-1, 1]) S.add(GEO.box, 0x7a5232, x + sx * 2.1, 1.6, z, 0.2, 3.2, 2.2);
-    for (let k = 0; k < 8; k++) {
-      S.add(GEO.box, k % 2 ? 0xffffff : 0x3f9b5b, x - 2.1 + k * 0.6 + 0.3, 3.3, z + 0.6, 0.6, 0.08, 2.6, 0, -0.2);
-    }
-    S.add(GEO.box, 0xa0703f, x, 1.4, z - 0.75, 3.8, 0.08, 0.4);
-    for (let k = 0; k < 6; k++) {
-      S.add(GEO.box, [0xe76f51, 0x3a86ff, 0xffbe0b, 0x7b5ea7, 0xff5d8f, 0x2a9d8f][k], x - 1.5 + k * 0.6, 1.6, z - 0.75, 0.35, 0.35, 0.3);
-    }
-    S.add(GEO.box, 0x6b4a2a, x, 0.25, z, 0.8, 0.5, 0.8);
-    boxes.push({ x, z, hw: 2.3, hd: 1.5, los: true });
+    const out = { add: S.add.bind(S), scene, keep, addCircle: (c: Circle) => circles.push(c) };
+    buildTreeHouseOutside(out);
+    buildTreeShopOutside(out);
+    S.blob(TREEHOUSE.x, 0, TREEHOUSE.z, 2.6);
+    S.blob(TREE_SHOP.x, 0, TREE_SHOP.z, TREE_SHOP.r + 1.6);
   }
 
   // Bear cave and berry patch
@@ -790,16 +995,19 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   // Signs
   // Both faces of a sign are one mesh (one draw call): a front quad and a back quad turned around
   const signGeo = keep(mergeGeometries([new THREE.PlaneGeometry(3, 0.75), new THREE.PlaneGeometry(3, 0.75).rotateY(Math.PI)])!);
+  /** Sign boards are drawn unlit (always readable); they are dimmed with the night tint. */
+  const signMats: THREE.MeshBasicMaterial[] = [];
   function addSign(text: string, x: number, z: number, ry: number, color: string, high = 0) {
     const tex = keep(labelTex(text, color, "#fff8e1"));
     const signMat = keep(new THREE.MeshBasicMaterial({ map: tex }));
+    signMats.push(signMat);
     const y = (high || 1.7) + groundHeight(x, z);
     const board = new THREE.Mesh(signGeo, signMat);
     board.position.set(x, y, z);
     board.rotation.y = ry;
     scene.add(board);
     if (!high) {
-      S.add(GEO.cyl, 0x5a3a20, x, 0.65, z, 0.12, 1.3, 0.12);
+      signPost(S, x, z, ry, groundHeight(x, z), 1.3);
       circles.push({ x, z, r: 0.2, los: false });
     }
   }
@@ -808,8 +1016,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   function addFingerpost(x: number, z: number, boards: SignBoard[]) {
     const gy = groundHeight(x, z);
     const top = 1.75 + boards.length * 0.55;
-    S.add(GEO.cyl, 0x5a3a20, x, gy + top / 2, z, 0.14, top, 0.14);
-    S.add(GEO.cone, 0x5a3a20, x, gy + top + 0.1, z, 0.2, 0.2, 0.2);
+    signPost(S, x, z, 0, gy, top);
+    S.add(GEO.cone, 0x6a4126, x, gy + top + 0.18, z, 0.26, 0.2, 0.26);
     circles.push({ x, z, r: 0.2, los: false });
     boards.forEach((b, i) => {
       const y = gy + top - 0.3 - i * 0.55;
@@ -818,6 +1026,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       const faces: [string, number][] = [[`${b.text}  →`, b.dir - Math.PI / 2], [`←  ${b.text}`, b.dir + Math.PI / 2]];
       for (const [text, ry] of faces) {
         const m = keep(new THREE.MeshBasicMaterial({ map: keep(labelTex(text, b.color, "#fff8e1", 512, 112)) }));
+        signMats.push(m);
         const board = new THREE.Mesh(boardGeo, m);
         // Each face sits a hair in front of the other, so they don't flicker
         const nx = Math.sin(ry);
@@ -833,28 +1042,11 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     { text: "Lake", dir: Math.atan2(-33 - HUB_SIGN.x, 18.5 - HUB_SIGN.z), color: "#2f6fd6" },
   ];
 
-  addSign("Sasquatch's Home", HOME.x + 1.5, HOME.z + 2.5, 0.6, "#7a4a26");
-  addSign("Hazel's Shop", SHOP.x, SHOP.z + 2.1, 0, "#3f9b5b", 3.75);
+  addSign("Sasquatch's Home", TREEHOUSE.x + 3.2, TREEHOUSE.z + 3.1, 0.9, "#7a4a26");
+  addSign("Hazel's Tree Shop", TREE_SHOP.x, TREE_SHOP.z + TREE_SHOP.r + 0.5, 0, "#3f9b5b", 4.9);
   addSign("Ranger Station", STATION.x - 6, STATION.z + 5.5, 0.2, "#3d5129");
   addSign("Bear Cave", 46, -41, -0.8, "#5a3a20");
 
-  // Shared marker textures
-  const TEX = {
-    q: keep(badgeTex("?", "#ffd93d", "#3a2a00")),
-    alarm: keep(badgeTex("!", "#ff3b3b", "#ffffff")),
-    job: keep(badgeTex("!", "#ffd93d", "#3a2a00")),
-    ready: keep(badgeTex("✓", "#3ddc84", "#ffffff")),
-    wait: keep(badgeTex("…", "#d9d9d9", "#333333")),
-    zz: keep(badgeTex("z", "#c9d6ff", "#26305e")),
-  };
-
-  function makeMarker(tex: THREE.Texture, scale: number) {
-    const m = keep(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-    const sp = new THREE.Sprite(m);
-    sp.scale.setScalar(scale);
-    sp.renderOrder = 10;
-    return { s: sp, m };
-  }
 
   // Trees, rocks and bushes must keep away from buildings and reserved areas
   function clear(x: number, z: number, d: number) {
@@ -862,7 +1054,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     return (
       CAMPS.every((c) => far(c.x, c.z, 7)) &&
       RVS.every((r) => far(r.x + 2, r.z, 9)) &&
-      far(HOME.x, HOME.z, 9) && far(SHOP.x, SHOP.z, 6) && far(STATION.x, STATION.z, 8) &&
+      far(TREEHOUSE.x, TREEHOUSE.z, 5) && far(HOME.x, HOME.z, 3) && far(TREE_SHOP.x, TREE_SHOP.z, 6) &&
+      far(TREE_SHOP_DOOR.x, TREE_SHOP_DOOR.z, 2.5) && far(STATION.x, STATION.z, 8) &&
       far(CAVE.x, CAVE.z, 9) && far(GIVER_POS.honey.x, GIVER_POS.honey.z, 8) &&
       far(GIVER_POS.bruno.x, GIVER_POS.bruno.z, 4) &&
       reserved.every((r) => far(r.x, r.z, r.r)) &&
@@ -900,6 +1093,10 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   for (const c of CAMPS) bushSpots.push([c.x - 7, c.z + 3], [c.x + 7.5, c.z - 4], [c.x + 1, c.z + 7]);
   for (const r of RVS) bushSpots.push([r.x - 4, r.z + 5], [r.x + 8, r.z - 4]);
   bushSpots.push([STATION.x - 6, STATION.z + 8], [STATION.x + 4, STATION.z + 9], [-28, -40], [-44, -30], [36, -38]);
+  // Home is not a safe zone any more, so there are bushes to dive into near the tree house and the tree shop
+  for (const [x, z] of [[-51, -39], [-62, -38], [-63, -55], [-44, -55], [-26, -55]] as XZ[]) {
+    if (!nearPath(x, z, 2.6) && clear(x, z, 1)) bushSpots.push([x, z]);
+  }
   for (let k = 0, tries = 0; k < 18 && tries < 400; tries++) {
     const x = (rnd() * 2 - 1) * 60;
     const z = (rnd() * 2 - 1) * 60;
@@ -948,15 +1145,42 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   for (let k = 0; k < 160; k++) {
     const x = (rnd() * 2 - 1) * 66;
     const z = (rnd() * 2 - 1) * 66;
-    const c = [0xff5d8f, 0xffd23f, 0xffffff, 0xb28dff, 0xff8c42][Math.floor(rnd() * 5)];
+    const c = [0xff8fb8, 0xffd84a, 0xffffff, 0xb69cff, 0xff9d5c][Math.floor(rnd() * 5)];
     if (nearPath(x, z, 1.8) || reserved.some((r) => Math.hypot(x - r.x, z - r.z) < r.r)) continue;
-    S.add(GEO.ball, c, x, 0.15, z, 0.22, 0.12, 0.22);
+    // A little flower clump: a grass tuft with three small flowers
+    flowerClump(S, x, z, mulberry32(k * 977 + 3), 0, c);
+  }
+  // Grass tufts and ferns (their own random numbers: the camp layout above stays the same)
+  {
+    const gr = mulberry32(555);
+    for (let k = 0, tries = 0; k < 260 && tries < 900; tries++) {
+      const x = (gr() * 2 - 1) * 70;
+      const z = (gr() * 2 - 1) * 70;
+      if (nearPath(x, z, 1.9) || reserved.some((r) => Math.hypot(x - r.x, z - r.z) < r.r) || !clear(x, z, 0.2)) continue;
+      if (gr() < 0.22) storyFern(S, x, z, 0.55 + gr() * 0.35, gr);
+      else grassTuft(S, x, z, 0.35 + gr() * 0.3, gr, 0, gr() < 0.5 ? 0x5aa845 : 0x4f9b3d);
+      k++;
+    }
   }
 
-  const sceneryMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true }));
-  const sceneryMesh = S.build(sceneryMat);
-  keep(sceneryMesh.geometry);
-  scene.add(sceneryMesh);
+  // All camp scenery is ONE storybook-toon mesh, its blob shadows one soft mesh, its windows / lanterns one glow mesh
+  const sceneryShadows = S.buildShadows();
+  const sceneryGlows = S.buildGlows();
+  // (merged in 40 m tiles, so only the tiles the camera sees are drawn)
+  const sceneryTiles = S.buildTiles(storyMaterial());
+  sceneryTiles.group.name = "scenery";
+  for (const g of sceneryTiles.geometries) keep(g);
+  scene.add(sceneryTiles.group);
+  for (const m of [sceneryShadows, sceneryGlows]) {
+    if (!m) continue;
+    keep(m.geometry);
+    scene.add(m);
+  }
+  // Soft blob shadows under every character (one draw call)
+  const crowd = new ShadowCrowd(160);
+  scene.add(crowd.mesh);
+  // QA (?debug=1): the art pieces, for inspecting the scene from a test script
+  if (typeof location !== "undefined" && /[?&]debug=1/.test(location.search)) (window as unknown as { __mcArt: unknown }).__mcArt = { scene, crowd, camera };
 
   // Ground
   if (world.ground) {
@@ -965,30 +1189,24 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const groundGeo = keep(new THREE.PlaneGeometry(400, 400));
     groundGeo.rotateX(-Math.PI / 2);
     const ground = new THREE.Mesh(groundGeo, keep(new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 })));
-    ground.receiveShadow = true;
     scene.add(ground);
   }
-  fog.near = world.fogNear;
-  fog.far = world.fogFar;
+  // No haze over nearby things: the fog only starts well past the play area
+  fog.near = Math.max(world.fogNear, 110);
+  fog.far = Math.max(world.fogFar, fog.near + 60);
+  fogBase = { near: fog.near, far: fog.far };
   camera.far = world.camFar;
   camera.updateProjectionMatrix();
-
-  // Glowing ring that shows the home safe zone
-  const ringGeo = keep(new THREE.RingGeometry(HOME.safe - 0.35, HOME.safe, 48));
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = keep(new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.5, depthWrite: false }));
-  const ring = new THREE.Mesh(ringGeo, ringMat);
-  ring.position.set(HOME.x, 0.05 + groundHeight(HOME.x, HOME.z), HOME.z);
-  scene.add(ring);
 
   // ── Night lights: a few warm lights that hop to the nearest campfires, and one that follows the monkey ──
   // (a fixed number of lights, so the shaders never have to be rebuilt)
   const fireLights = Array.from({ length: mobile ? 2 : 3 }, () => {
-    const l = new THREE.PointLight(0xff9a40, 0, 18, 1.4);
+    const l = new THREE.PointLight(0xffa040, 0, 13, 1.5);
     scene.add(l);
     return l;
   });
-  const monkeyLight = new THREE.PointLight(0xbfd4ff, 0, 16, 1.2);
+  // A soft warm pool of light round the monkey at night
+  const monkeyLight = new THREE.PointLight(0xffe2b0, 0, 11, 1.6);
   scene.add(monkeyLight);
   let fireLightTimer = 0;
   const NPC_DRAW = mobile ? 70 : 95;
@@ -1018,10 +1236,20 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   bake(monkey.root);
   scene.add(monkey.root);
 
+  // View cones: a soft fan that fades out towards its far edge (so it reads as "where they look", not a wall)
+  const coneTex = keep(canvasTex(128, 128, (g) => {
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, "rgba(255,255,255,1)");
+    gr.addColorStop(0.55, "rgba(255,255,255,0.75)");
+    gr.addColorStop(0.9, "rgba(255,255,255,0.3)");
+    gr.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 128, 128);
+  }));
   function makeCone(fov: number) {
     const g = keep(new THREE.CircleGeometry(1, 24, -Math.PI / 2 - fov / 2, fov));
     g.rotateX(-Math.PI / 2);
-    const m = keep(new THREE.MeshBasicMaterial({ color: 0xfff27a, transparent: true, opacity: 0.2, depthWrite: false }));
+    const m = keep(new THREE.MeshBasicMaterial({ color: 0xfff27a, alphaMap: coneTex, transparent: true, opacity: 0.2, depthWrite: false, fog: false }));
     const mesh = new THREE.Mesh(g, m);
     mesh.position.y = 0.07;
     mesh.renderOrder = 2;
@@ -1038,9 +1266,9 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     p.root.add(mk.s);
     scene.add(p.root);
     const n: Npc = {
-      kind, p, x: homeX, z: homeZ, yaw: 0, look: 0, speed: 0, sus: 0, state: kind === "ranger" ? "patrol" : "idle",
+      kind, p, x: homeX, z: homeZ, yaw: 0, look: 0, far: 0, speed: 0, sus: 0, state: kind === "ranger" ? "patrol" : "idle",
       timer: 1, tx: homeX, tz: homeZ, homeX, homeZ, route, wp: 0, lost: 0, active: true, site,
-      seenX: 0, seenZ: 0, rep: null, curious: 0, giftDay: 0,
+      seenX: 0, seenZ: 0, rep: null, curious: 0, heard: 0, giftDay: 0,
       cone: cone.mesh, coneMat: cone.m, marker: mk.s, markerMat: mk.m,
     };
     npcs.push(n);
@@ -1067,18 +1295,21 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const add = (id: GiverId, root: THREE.Object3D, head: THREE.Object3D, y: number, labelY: number) => {
       const pos = GIVER_POS[id];
       bake(root);
-      if (id === "hazel") root.position.set(SHOP.x, 0.5 + groundHeight(SHOP.x, SHOP.z), SHOP.z);
-      else root.position.set(pos.x, groundHeight(pos.x, pos.z), pos.z);
-      root.rotation.y = pos.yaw;
-      scene.add(root);
-      const gy = groundHeight(root.position.x, root.position.z);
+      // Hazel stands behind her counter inside the tree shop; her marker and name float above the tree's door
+      const at = id === "hazel" ? { x: TREE_SHOP.x, z: TREE_SHOP.z + TREE_SHOP.r + 0.3 } : pos;
+      if (id !== "hazel") {
+        root.position.set(pos.x, groundHeight(pos.x, pos.z), pos.z);
+        root.rotation.y = pos.yaw;
+        scene.add(root);
+      }
+      const gy = groundHeight(at.x, at.z);
       const mk = makeMarker(TEX.job, 0.9);
-      mk.s.position.set(root.position.x, y + gy, root.position.z);
+      mk.s.position.set(at.x, y + gy, at.z);
       scene.add(mk.s);
       const lt = keep(labelTex(GIVERS[id].name, "rgba(0,0,0,0.55)", "#ffffff", 512, 96));
       const label = new THREE.Sprite(keep(new THREE.SpriteMaterial({ map: lt, transparent: true })));
       label.scale.set(2.4, 0.45, 1);
-      label.position.set(root.position.x, labelY + gy, root.position.z);
+      label.position.set(at.x, labelY + gy, at.z);
       label.renderOrder = 9;
       scene.add(label);
       givers.push({ id, root, head, marker: mk.s, markerMat: mk.m });
@@ -1097,8 +1328,66 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const dolly = makeDuck(true, 1.7);
     add("dolly", dolly.root, dolly.head, 2.2, 1.65);
     const hazel = makeSquirrel();
-    add("hazel", hazel.root, hazel.head, 4.4, 2.55);
+    add("hazel", hazel.root, hazel.head, 4.3, 3.55);
   }
+  // ── The two rooms the camp has: Sasquatch's tree house and Hazel's tree shop ──
+  let hazelInMark: { s: THREE.Sprite; m: THREE.SpriteMaterial } | null = null;
+  {
+    const H = HOME_ROOM;
+    const home: InteriorDef = {
+      id: "home", title: "Sasquatch's Tree House", emoji: "🏠",
+      shape: { kind: "box", w: H.w, d: H.d }, wallHeight: 2.6,
+      colors: { floor: 0xc99a63, wall: 0xf3d6a4, trim: 0x8a5a33 },
+      light: { color: 0xfff0d6, intensity: 1.35, lamp: 0xffc27a },
+      spawn: H.spawn, door: H.door,
+      entrance: { x: TREEHOUSE_DOOR.x, z: TREEHOUSE_DOOR.z, yaw: Math.PI / 2, reach: 2.2, prompt: "Go inside 🏠" },
+      build: buildHomeRoom,
+      hotspots: [
+        { x: H.bed.spot.x, z: H.bed.spot.z, reach: 1.5, prompt: "Go to bed 😴", act: bedAction },
+        {
+          x: H.table.spot.x, z: H.table.spot.z, reach: 1.7,
+          prompt: () => (homeFood().length && s.hunger < 100 ? "Eat at the table 🍽️" : "Table 🍽️"),
+          act: tableAction,
+        },
+        { x: H.wardrobe.spot.x, z: H.wardrobe.spot.z, reach: 1.4, prompt: "Wardrobe 👚", act: () => wardrobe() },
+        { x: H.board.spot.x, z: H.board.spot.z, reach: 1.1, prompt: "My badges 🏅", act: badgeBoard },
+      ],
+    };
+    interiors.add(home);
+    homeReady = true;
+    for (const id of Array.from(decorDefs.keys())) buildDecor(id);
+    const R = SHOP_ROOM;
+    const shop: InteriorDef = {
+      id: "shop", title: "Hazel's Tree Shop", emoji: "🌰",
+      shape: { kind: "round", r: R.r }, wallHeight: 3.3,
+      colors: { floor: 0x9a6a3e, wall: 0xb07a45, trim: 0x6b4020 },
+      light: { color: 0xffe9c8, intensity: 1.3, lamp: 0xffb35a },
+      spawn: R.spawn, door: R.door,
+      entrance: { x: TREE_SHOP_DOOR.x, z: TREE_SHOP_DOOR.z, yaw: 0, reach: 2.4, prompt: "Go inside 🌰" },
+      build: (k) => {
+        buildShopRoom(k);
+        const hz = givers.find((g) => g.id === "hazel")!;
+        hz.root.position.set(R.hazel.x, 0.34, R.hazel.z);
+        hz.root.rotation.y = R.hazel.yaw;
+        k.group.add(hz.root);
+        hazelInMark = k.makeMarker(TEX.job, 0.6);
+        hazelInMark.s.position.set(R.hazel.x, 2.25, R.hazel.z);
+        k.group.add(hazelInMark.s);
+      },
+      hotspots: [
+        {
+          x: R.counter.spot.x, z: R.counter.spot.z, reach: 1.5, prompt: "Shop with Hazel 🛍️",
+          act: () => {
+            sfx.talk();
+            phase = "dialog";
+            cb.onDialog({ type: "shop" });
+          },
+        },
+      ],
+    };
+    interiors.add(shop);
+  }
+
   const ducklings = [0, 1, 2, 3].map(() => {
     const d = makeDuck(false, 0.6);
     bake(d.root);
@@ -1147,13 +1436,14 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     n.lost = 0;
     n.rep = null;
     n.curious = 0;
+    n.heard = 0;
     if (n.kind === "ranger") {
       n.state = "patrol";
       n.wp = 0;
       n.x = n.route[0][0];
       n.z = n.route[0][1];
     } else {
-      n.state = dark ? "sleep" : "idle";
+      n.state = dark || sheltering ? "sleep" : "idle";
       n.timer = 1 + Math.random() * 3;
       n.x = n.homeX;
       n.z = n.homeZ;
@@ -1176,43 +1466,41 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     if (m) m.onExit?.(reason);
   }
 
-  /** Clothes you bought and the tools you were given or bought stay yours in every new game. */
-  const STUFF_KEY = `${SAVE_PREFIX}:stuff`;
-  function loadStuff() {
-    try {
-      return parseStuff(localStorage.getItem(STUFF_KEY));
-    } catch {
-      return parseStuff(null);
-    }
-  }
   let stuffSig = "";
   /** Saves clothes / rod / shovel whenever they change (cheap: called with every HUD update). */
   function syncStuff() {
-    const sig = `${s.clothes.join(",")}|${s.rod}|${s.shovel}`;
+    const sig = `${s.clothes.join(",")}|${s.off.join(",")}|${s.rod}|${s.shovel}`;
     if (sig === stuffSig) return;
     stuffSig = sig;
-    try {
-      localStorage.setItem(STUFF_KEY, JSON.stringify({ clothes: s.clothes, rod: s.rod, shovel: s.shovel }));
-    } catch {
-      /* private mode */
-    }
+    stuff.clothes = [...s.clothes];
+    stuff.off = [...s.off];
+    stuff.rod = s.rod;
+    stuff.shovel = s.shovel;
+    writeStuff();
   }
 
   function reset(saved: string[]) {
+    featureStealing = false;
+    leaveNow("reset");
     endMode("reset");
     ctx.activity = null;
     s = newGame(saved);
-    const stuff = loadStuff();
+    stuff = loadStuff();
+    s.extraSlots = extraSlots(stuff);
     s.clothes = [...stuff.clothes];
+    s.off = [...stuff.off];
     s.rod = stuff.rod;
     s.shovel = stuff.shovel;
-    stuffSig = `${s.clothes.join(",")}|${s.rod}|${s.shovel}`;
+    stuffSig = `${s.clothes.join(",")}|${s.off.join(",")}|${s.rod}|${s.shovel}`;
     clockT = START_CLOCK * DAY_LEN;
     night = 0;
     dark = false;
     duskWarned = false;
     sleeping = 0;
     reportExplained = false;
+    hearExplained = false;
+    heardT = 0;
+    stepT = 0;
     offLimitsTime = 0;
     placeAtHome();
     M.invuln = 0;
@@ -1261,9 +1549,106 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   function canSeeMonkey(n: Npc, maxDist: number) {
     if (outsideCamp()) return false;
     const d = Math.hypot(M.x - n.x, M.z - n.z);
-    if (d > maxDist) return false;
-    if (hidden && d > 2.2) return false;
+    if (d > maxDist * (1 - 0.25 * rain)) return false;
+    if (hidden && d > HIDE_SPOT_DIST) return false;
     return !blocked(n.x, n.z, M.x, M.z);
+  }
+
+  // ── Hearing ──
+  /** A noise at (x, z). Awake campers and rangers who hear it turn and walk a few steps towards it with a "?". */
+  function makeNoise(x: number, z: number, loud: number, byMonkey: boolean) {
+    if (phase !== "playing" || !(loud > 0)) return;
+    let anyone = false;
+    for (const n of npcs) {
+      if (!n.active) continue;
+      const calm = n.kind === "camper"
+        ? n.state === "idle" || n.state === "walk" || n.state === "investigate"
+        : n.state === "patrol" || n.state === "look" || n.state === "search" || n.state === "investigate";
+      if (!calm) continue;
+      const dist = Math.hypot(x - n.x, z - n.z);
+      if (dist > 14) continue;
+      if (!hears({ watcher: n.kind, dist, loud, blocked: blocked(n.x, n.z, x, z), asleep: false, rain })) continue;
+      anyone = true;
+      // A ranger already walking to a camper's report keeps going there
+      if (n.kind === "ranger" && n.state === "investigate" && n.heard <= 0) continue;
+      const [tx, tz] = investigateSpot(n.x, n.z, x, z, n.kind === "ranger" ? 5 : 2.5);
+      n.tx = tx;
+      n.tz = tz;
+      n.state = "investigate";
+      n.timer = n.kind === "ranger" ? 6 : 4;
+      n.heard = 3;
+      n.curious = Math.max(n.curious, 2.2);
+      n.look = 0;
+    }
+    if (anyone && byMonkey) {
+      heardT = NOISE_SHOW;
+      if (!hearExplained) {
+        hearExplained = true;
+        toast("👂 Someone heard you! Running is noisy. Sneak 🤫 to tiptoe quietly.", "info");
+      }
+    }
+  }
+
+  // ── Events, alarms and "may a thing go here?" ──
+  let emitting = 0;
+  function emit(e: GameEvent) {
+    if (emitting > 4) return; // a feature answering an event with an event: stop runaway loops
+    emitting++;
+    try {
+      for (const f of features) {
+        try {
+          f.onEvent?.(e);
+        } catch (err) {
+          console.error(`[monkey-camp] ${f.id}.onEvent`, err);
+        }
+      }
+    } finally {
+      emitting--;
+    }
+  }
+
+  let alarmToastT = -99;
+  /** A feature's person shouts "MONKEY!" at (x, z): the nearest calm ranger walks over to look. */
+  function raiseAlarm(x: number, z: number) {
+    if (phase !== "playing" || dark || Math.abs(x) > CAMP_EDGE || Math.abs(z) > CAMP_EDGE) return;
+    let r: Npc | null = null;
+    let bd = Infinity;
+    for (const n of rangers) {
+      if (!n.active || n.state === "chase") continue;
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bd) {
+        bd = d;
+        r = n;
+      }
+    }
+    if (!r) return;
+    r.state = "investigate";
+    r.tx = x;
+    r.tz = z;
+    r.timer = INVESTIGATE_MAX;
+    r.heard = 0;
+    r.look = 0;
+    r.sus = Math.max(r.sus, 0.5);
+    sfx.yell();
+    if (time - alarmToastT > 8) {
+      alarmToastT = time;
+      toast("📣 \"MONKEY!\" Someone called a ranger. Hide or get away!", "bad");
+    }
+  }
+
+  const riverNear = (x: number, z: number, d: number) =>
+    RIVER.some((p, i) => i < RIVER.length - 1 && segDist(x, z, p, RIVER[i + 1]) < d);
+  /** May a random thing (treasure, a pickup) go at (x, z)? */
+  function noSpawn(x: number, z: number): boolean {
+    if (farClear(x, z)) return true; // ski piste, golf, the harbour, Mud Hollow, cabins, trails
+    if (riverNear(x, z, RIVER_BANK + 1.2)) return true;
+    if (x > TOWN.x0 - 4 && x < TOWN.x1 + 4 && z > TOWN.z0 - 4 && z < TOWN.z1 + 4) return true;
+    if (Math.abs(x - TOWN_ROAD.x) < TOWN_ROAD.w / 2 + 2 && z > TOWN_ROAD.z0 - 2 && z < TOWN_ROAD.z1) return true;
+    if (x > KART_VALLEY.x0 && x < KART_VALLEY.x1 && z > KART_VALLEY.z0 && z < KART_VALLEY.z1) return true;
+    if (lakeApi && (lakeApi.isInWater(x, z) || Math.hypot(x - lakeApi.pond.x, z - lakeApi.pond.z) < lakeApi.pond.r + 1.5)) return true;
+    for (const d of interiors.list()) if (Math.hypot(d.entrance.x - x, d.entrance.z - z) < 3) return true;
+    for (const f of features) if (f.noSpawn?.(x, z)) return true;
+    return false;
   }
 
   function badges() {
@@ -1280,11 +1665,12 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     r.state = "chase";
     r.sus = 1;
     r.lost = 0;
+    r.far = 0;
     r.tx = M.x;
     r.tz = M.z;
     if (!already) {
       sfx.whistle();
-      toast("🚨 A ranger saw you! Run home, hide in a bush, or jump in the lake!", "bad");
+      toast("🚨 A ranger saw you! Run away, hide in a bush 🌿, or jump in the lake!", "bad");
     }
   }
 
@@ -1301,12 +1687,14 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   }
 
   function caught(reason: "ranger" | "hunger") {
+    featureStealing = false;
+    leaveNow("caught");
     endMode("caught");
     for (const f of features) f.onCaught?.(reason);
     loseLife(s);
     sfx.caught();
     cb.onFlash("caught");
-    if (navigator.vibrate) navigator.vibrate(200);
+    buzz(200);
     toast(
       reason === "ranger"
         ? "🚓 Caught by a ranger! They took back everything in your bag."
@@ -1321,6 +1709,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   }
 
   function gameOver() {
+    leaveNow("over");
     endMode("over");
     phase = "over";
     stealing = null;
@@ -1372,12 +1761,19 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     blend3(fogColor, FOG, night);
     hemi.color.copy(HEMI_SKY[0]).lerp(HEMI_SKY[1], night);
     hemi.groundColor.copy(HEMI_GROUND[0]).lerp(HEMI_GROUND[1], night);
-    hemi.intensity = 1.5 - night * 0.75;
+    // Night is a tint, not darkness: about half as bright and blue-green, so everything stays readable
+    hemi.intensity = (HEMI_I - night * 0.1) * wLook.ambient;
     blend3(sun.color, SUN_COL, night);
-    sun.intensity = 2.6 - night * 1.95;
+    sun.intensity = (SUN_I - night * 1.5) * wLook.sun;
+    fog.near = fogBase.near * wLook.fogNear;
+    fog.far = Math.max(fog.near + 10, fogBase.far * wLook.fogFar);
     starMat.opacity = Math.max(0, night - 0.3) / 0.7;
-    for (const l of fireLights) l.intensity = night * 38;
-    monkeyLight.intensity = night * 22;
+    for (const l of fireLights) l.intensity = night * 16;
+    monkeyLight.intensity = night * 7;
+    ART_UNIFORMS.mcNight.value = night;
+    glowMaterial().color.copy(GLOW_DAY).lerp(GLOW_NIGHT, Math.min(1, night * 1.6));
+    const sk = 1 - Math.max(0, night - 0.3) / 0.7;
+    for (const m of signMats) m.color.copy(SIGN_NIGHT).lerp(WHITE, sk);
   }
 
   function setDark(d: boolean) {
@@ -1411,6 +1807,248 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     if (d !== dark) setDark(d);
   }
 
+  // ── Rooms: going in and out ──
+  /** Is anyone onto the monkey right now? (Doors and map travel both check this.) */
+  function heat() {
+    return {
+      chased: isChased(),
+      watched: npcs.some((n) => n.active && n.sus > 0.25),
+      alarmed: npcs.some((n) => n.active && (n.state === "alarm" || n.state === "report")),
+    };
+  }
+
+  /** Plays the quick fade; `then` runs while the screen is dark. */
+  function fade(then: () => void) {
+    cb.onFlash("fade");
+    fadeT = DOOR_FADE;
+    fadeThen = then;
+    stealing = null;
+  }
+
+  function enterInterior(id: string): boolean {
+    const room = interiors.get(id);
+    if (!room || indoor || fadeT > 0 || phase !== "playing" || mode || ctx.activity) return false;
+    const why = doorBlock(heat()) ?? room.def.canEnter?.() ?? null;
+    if (why) {
+      sfx.error();
+      toast(`🚪 ${why}`, "bad");
+      return false;
+    }
+    sfx.tone("triangle", 520, 700, 0.12, 0.08);
+    fade(() => goIn(room));
+    return true;
+  }
+
+  function goIn(room: Room) {
+    indoor = room;
+    interiors.show(room.def.id);
+    interiors.scene.add(monkey.root);
+    IP.x = room.def.spawn.x;
+    IP.z = room.def.spawn.z;
+    IP.yaw = room.def.spawn.yaw;
+    IP.speed = 0;
+    M.speed = 0;
+    stealing = null;
+    hidden = false;
+    swimming = false;
+    interiors.fit(camera.aspect);
+    room.def.onEnter?.();
+    for (const f of features) f.onEnter?.(room.def.id);
+    findTarget();
+    pushHud();
+  }
+
+  function exitInterior(reason: ExitReason) {
+    if (!indoor || fadeT > 0) return;
+    sfx.tone("triangle", 700, 520, 0.12, 0.08);
+    fade(() => goOut(reason));
+  }
+
+  /** Out of the room straight away (caught, game over, menu, new game, teleport). */
+  function leaveNow(reason: ExitReason) {
+    fadeT = 0;
+    fadeThen = null;
+    if (indoor) goOut(reason);
+  }
+
+  function goOut(reason: ExitReason) {
+    const room = indoor;
+    if (!room) return;
+    indoor = null;
+    interiors.show(null);
+    scene.add(monkey.root);
+    const e = room.def.entrance;
+    M.x = e.x;
+    M.z = e.z;
+    M.y = 0;
+    M.yaw = e.yaw;
+    M.speed = 0;
+    // The camera looks back at the door (it would be inside the building if it were behind the monkey)
+    camYaw = e.yaw + Math.PI;
+    camera.position.set(M.x - Math.sin(camYaw) * 8, groundHeight(M.x, M.z) + 5, M.z - Math.cos(camYaw) * 8);
+    room.def.onExit?.(reason);
+    for (const f of features) f.onExit?.(room.def.id, reason);
+    pushHud();
+  }
+
+  // ── Things to do at home ──
+  /** Snacks in the bag that no friend is waiting for (the ones you can eat at the table). */
+  function homeFood() {
+    const wanted = wantedItems(s);
+    return s.bag.filter((k) => isFood(k) && !wanted.includes(k));
+  }
+
+  function bedAction() {
+    if (!bedtime(night)) {
+      sfx.talk();
+      toast("☀️ It's not bedtime yet! Come back when it gets dark 🌙", "info");
+      return;
+    }
+    goToBed();
+  }
+
+  function tableAction() {
+    if (!homeFood().length) {
+      sfx.talk();
+      toast("🍽️ Bring snacks home and eat them at your table. Home cooking fills you up more!", "info");
+      return;
+    }
+    if (s.hunger >= 100) {
+      toast("😋 Your tummy is full! Save the snacks for later.", "info");
+      return;
+    }
+    const eaten = eatAtHome(s);
+    if (eaten.length) {
+      sfx.eat();
+      toast(`🍽️ Yum! Ate ${eaten.map((k) => ITEMS[k].emoji).join("")} at your table.`, "good");
+      badges();
+    }
+  }
+
+  function wardrobe(note?: string) {
+    const mine = CLOTHES.filter((c) => owns(s, c.id));
+    openTalk({
+      who: "Your wardrobe",
+      emoji: "👚",
+      text: note ?? (mine.length
+        ? "Put clothes on or take them off. A *hat + shirt* fools campers (never *rangers*!)."
+        : "Your wardrobe is empty! Buy clothes at Hazel's tree shop 👒"),
+      choices: mine.map((c) => ({
+        label: `${has(s, c.id) ? "Take off" : "Put on"} ${c.emoji} ${c.name}`,
+        note: has(s, c.id) ? "Wearing it ✅" : "In the wardrobe",
+        onPick: () => {
+          const on = toggleWear(s, c.id);
+          setClothes();
+          sfx.tone("sine", on ? 660 : 520, on ? 880 : 400, 0.12, 0.08);
+          badges();
+          wardrobe(`${c.emoji} ${c.name}: ${on ? "on!" : "off!"} ${disguise(s) >= 2 ? "You look just like a camper 👒👕" : ""}`.trim());
+        },
+      })),
+      closeLabel: "Done 👍",
+    });
+  }
+
+  function badgeBoard() {
+    const all = [...BADGES, ...extraBadges];
+    const got = all.filter((b) => s.badges.includes(b.id));
+    openTalk({
+      who: "Your badge board",
+      emoji: "🏅",
+      text: got.length ? `You have *${got.length} of ${all.length}* badges! Here they are:` : "No badges yet! Steal a snack, do a job or catch a fish to win your first one.",
+      rows: got.map((b) => ({ emoji: b.emoji, title: b.name, sub: b.desc, done: true })),
+      choices: [],
+      closeLabel: "Cool! 👍",
+    });
+  }
+
+  // ── Map travel ──
+  function travelWhy(): string | null {
+    return travelBlock({ ...heat(), loot: carryingLoot(s), busy: !!mode || !!ctx.activity || sleeping > 0 || fadeT > 0, indoors: !!indoor });
+  }
+
+  /** Could a monkey stand at (x, z)? Not in water, not inside anything, inside the world. */
+  function standable(x: number, z: number) {
+    const lim = worldLimit ?? Infinity;
+    if (Math.abs(x) > Math.min(lim, 400) - 1 || Math.abs(z) > Math.min(lim, 400) - 1) return false;
+    if (lakeApi?.isInWater(x, z)) return false;
+    if (moveInfoAt(x, z)?.swimming) return false;
+    const o = { x, z };
+    pushOut(o, 0.6, true);
+    return Math.hypot(o.x - x, o.z - z) < 0.02;
+  }
+
+  /** Would a camper or ranger see a monkey standing at (x, z)? */
+  function inACone(x: number, z: number) {
+    return npcs.some((n) => {
+      if (!n.active || n.state === "sleep") return false;
+      const d = Math.hypot(x - n.x, z - n.z);
+      if (d > VIEW[n.kind].range * 1.15) return false;
+      const ang = Math.abs(wrap(Math.atan2(x - n.x, z - n.z) - facing(n)));
+      return ang < VIEW[n.kind].fov / 2 + 0.15 && !blocked(n.x, n.z, x, z);
+    });
+  }
+
+  /** The nearest good spot to stand near (x, z): rings outwards, out of view cones if at all possible. */
+  function safeSpot(x: number, z: number, from: number): { x: number; z: number } | null {
+    let fallback: { x: number; z: number } | null = null;
+    for (let r = from; r <= from + 14; r += 0.8) {
+      const n = r < 0.1 ? 1 : Math.max(8, Math.round(r * 5));
+      const a0 = Math.atan2(M.x - x, M.z - z); // try the side the monkey comes from first
+      for (let i = 0; i < n; i++) {
+        const a = a0 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * ((Math.PI * 2) / n);
+        const px = x + Math.sin(a) * r;
+        const pz = z + Math.cos(a) * r;
+        if (!standable(px, pz)) continue;
+        if (!inACone(px, pz)) return { x: px, z: pz };
+        fallback ??= { x: px, z: pz };
+      }
+      if (fallback && r > from + 6) break;
+    }
+    return fallback;
+  }
+
+  /** Zoom to near (x, z). near = it's a place (an animal friend, a door…): land a couple of metres away. */
+  function travel(x: number, z: number, near: boolean): string | null {
+    // (from a feature's talk dialog: close it first, like picking a choice would)
+    if (phase === "dialog" && curTalk) closeDialog();
+    if (phase !== "playing") return "Not now! Close the window first.";
+    const why = travelWhy();
+    if (why) {
+      sfx.error();
+      return why;
+    }
+    for (const f of features) {
+      const r = f.travel?.(x, z);
+      if (r === false) return "You can't zoom there right now!";
+      if (r) [x, z] = r;
+    }
+    const B = TRAVEL_BIG;
+    x = clamp(x, B.x0 + 1, B.x1 - 1);
+    z = clamp(z, B.z0 + 1, B.z1 - 1);
+    const spot = safeSpot(x, z, near ? 2.2 : 0);
+    if (!spot) {
+      sfx.error();
+      return "There's nowhere to stand there. Try another spot!";
+    }
+    sfx.tone("sine", 300, 1400, 0.35, 0.1);
+    sfx.noise(0.3, 2400, 0.12);
+    fade(() => {
+      M.x = spot.x;
+      M.z = spot.z;
+      M.y = 0;
+      M.speed = 0;
+      const lookAt = near ? Math.atan2(x - spot.x, z - spot.z) : M.yaw;
+      M.yaw = lookAt;
+      camYaw = lookAt;
+      camera.position.set(M.x - Math.sin(camYaw) * 9, groundHeight(M.x, M.z) + 5.5, M.z - Math.cos(camYaw) * 9);
+      s.stats.travels++;
+      sfx.tone("triangle", 1400, 700, 0.2, 0.08);
+      badges();
+      pushHud();
+    });
+    return null;
+  }
+
   function goToBed() {
     const eaten = eatAtHome(s);
     if (eaten.length) sfx.eat();
@@ -1429,7 +2067,12 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     if (dark) setDark(false);
     for (const n of npcs) resetNpc(n);
     for (const sp of spots) if (!sp.item) spawnItem(sp);
-    placeAtHome();
+    if (indoor?.def.id === "home") {
+      // Wake up in your own bed
+      IP.x = HOME_ROOM.bed.spot.x;
+      IP.z = HOME_ROOM.bed.spot.z + 0.3;
+      IP.yaw = 0.6;
+    } else placeAtHome();
     newDay(true);
     toast(`☀️ Rise and shine! Day ${s.day}. +30 points`, "good");
     badges();
@@ -1439,13 +2082,33 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   // ── HUD ──
   function hud(): Hud {
     let status: Status = "normal";
-    if (inSafe) status = "home";
+    if (indoor) status = "inside";
     else if (isChased()) status = "chased";
     else if (hidden) status = "hidden";
     else if (npcs.some((n) => n.active && n.sus > 0.25)) status = "seen";
     else if (input.sneak) status = "sneaking";
+    let seen = 0;
+    let seenBy: Watcher | null = null;
+    for (const n of npcs) {
+      if (!n.active) continue;
+      const v = n.state === "chase" ? 1 : n.state === "alarm" || n.state === "report" ? 1 : n.sus;
+      if (v > seen + 0.001) {
+        seen = v;
+        seenBy = n.kind;
+      }
+    }
+    if (indoor || seen < 0.04 || (outsideCamp() && !isChased())) {
+      seen = 0;
+      seenBy = null;
+    }
     const ex: HudExtras = { banner: null, pills: [], marks: [], status: null };
     for (const f of features) f.hud?.(ex);
+    if (indoor) {
+      // Indoors the outdoor features keep quiet (their map marks still show on the map)
+      ex.banner = null;
+      ex.pills = [];
+      ex.status = null;
+    }
     return {
       hunger: s.hunger,
       lives: s.lives,
@@ -1463,11 +2126,21 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       }),
       day: s.day,
       night,
-      alt: sleeping > 0 ? null : altNow?.label ?? null,
+      alt: sleeping > 0 ? null : altsNow[0]?.label ?? null,
       banner: ex.banner,
       extra: ex.pills,
       mapMarks: ex.marks,
       me: { x: M.x, z: M.z, yaw: M.yaw },
+      inside: indoor ? { id: indoor.def.id, title: indoor.def.title, emoji: indoor.def.emoji } : null,
+      busy: !!mode || !!ctx.activity,
+      noTravel: phase === "playing" || phase === "dialog" ? travelWhy() : null,
+      alts: sleeping > 0 ? [] : altsNow.map((a) => a.label),
+      // In a control mode (driving, skiing, a canoe…) Sneak and Eat are hidden unless the mode says otherwise
+      hide: indoor ? [] : mode ? mode.hideButtons ?? ["sneak", "eat"] : [],
+      seen: Math.round(seen * 20) / 20,
+      seenBy,
+      heard: indoor ? 0 : Math.round((heardT / NOISE_SHOW) * 10) / 10,
+      rain: Math.round(rain * 20) / 20,
     };
   }
 
@@ -1480,7 +2153,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   function startSteal(sp: Spot) {
     if (s.bag.length >= bagMax(s)) {
       sfx.error();
-      toast("🎒 Your bag is full! Eat snacks or sell stuff at Hazel's shop.", "info");
+      toast("🎒 Your bag is full! Eat snacks or sell stuff at Hazel's tree shop.", "info");
       return;
     }
     stealing = { spot: sp, t: 0 };
@@ -1498,7 +2171,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       s.hunger = Math.min(100, s.hunger + ITEMS[k].food);
       s.points += 5;
       s.stats.eaten++;
-      text += ` Oh, and have a ${ITEMS[k].name.toLowerCase()}! ${ITEMS[k].emoji}`;
+      text += ` Oh, and have a *${ITEMS[k].name.toLowerCase()}*! ${ITEMS[k].emoji}`;
       sfx.eat();
     }
     openTalk({
@@ -1525,6 +2198,20 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   function findTarget() {
     best = null;
     bestP = -Infinity;
+    if (indoor) {
+      // Inside a room: only the room's hot-spots and the way out
+      const d = indoor.def;
+      consider({ dist: Math.hypot(d.door.x - IP.x, d.door.z - IP.z), reach: 1.3, prompt: "Go outside 🚪", act: () => exitInterior("door") });
+      for (const h of d.hotspots ?? []) {
+        const prompt = typeof h.prompt === "function" ? h.prompt() : h.prompt;
+        if (prompt) consider({ dist: Math.hypot(h.x - IP.x, h.z - IP.z), reach: h.reach ?? 1.6, prompt, act: h.act, priority: h.priority });
+      }
+      if (d.target) consider(d.target());
+      target = best;
+      altNow = null;
+      altsNow = [];
+      return;
+    }
     // (no stealing or chatting in the middle of a timed challenge: the big button stays for the challenge)
     if ((!mode || mode.allowTargets) && !ctx.activity) {
       for (const sp of spots) {
@@ -1549,35 +2236,12 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
           },
         });
       }
-      const sd = Math.hypot(SHOP_SPOT.x - M.x, SHOP_SPOT.z - M.z);
-      if (sd < TALK_REACH) {
-        consider({
-          dist: sd, reach: TALK_REACH, prompt: "Hazel's Shop 🛍️",
-          act: () => {
-            sfx.talk();
-            phase = "dialog";
-            cb.onDialog({ type: "shop" });
-          },
-        });
-      }
-      const hd = Math.hypot(HOME.x - M.x, HOME.z - M.z);
-      if (night > 0.3 && inSafe) {
-        consider({ dist: hd, reach: HOME.safe + 1, prompt: "Go to bed 😴", act: goToBed });
-      } else if (hd < 3.5) {
-        const wanted = wantedItems(s);
-        if (s.bag.some((k) => isFood(k) && !wanted.includes(k)) && s.hunger < 100) {
-          consider({
-            dist: hd, reach: 3.5, prompt: "Eat at home 🏠",
-            act: () => {
-              const eaten = eatAtHome(s);
-              if (eaten.length) {
-                sfx.eat();
-                toast(`🏠 Yum! Ate ${eaten.map((k) => ITEMS[k].emoji).join("")} at home.`, "good");
-                badges();
-              }
-            },
-          });
-        }
+      // Doors of rooms you can go inside (the tree house, the tree shop, rooms features added)
+      for (const def of interiors.list()) {
+        const e = def.entrance;
+        const d = Math.hypot(e.x - M.x, e.z - M.z);
+        const reach = e.reach ?? 2.2;
+        if (d < reach) consider({ dist: d, reach, prompt: e.prompt, act: () => enterInterior(def.id) });
       }
       // Chat with campers while in full disguise
       if (disguise(s) >= 2) {
@@ -1590,6 +2254,11 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     }
     for (const f of features) if (f.target) consider(f.target());
     target = best;
+    if (mode?.alts) {
+      altsNow = mode.alts().slice(0, 3);
+      altNow = altsNow[0] ?? null;
+      return;
+    }
     altNow = mode?.alt?.() ?? null;
     if (!altNow) {
       for (const f of features) {
@@ -1597,6 +2266,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         if (a && (!altNow || (a.priority ?? 0) > (altNow.priority ?? 0))) altNow = a;
       }
     }
+    altsNow = altNow ? [altNow] : [];
   }
 
   // ── Per-frame update ──
@@ -1630,18 +2300,23 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         sk.position.y = 0.75 + Math.sin(time * 4 + sp.x) * 0.08;
       }
     }
-    ringMat.opacity = 0.35 + Math.sin(time * 3) * 0.15;
-    birdTimer -= dt;
-    if (birdTimer <= 0) {
-      birdTimer = 3 + Math.random() * 6;
-      if (phase !== "over") (dark ? sfx.cricket : sfx.chirp)();
-    }
+    // (birdsong, crickets and the rest of the ambience come from features/weather.ts)
 
+    if (fadeT > 0) {
+      fadeT -= dt;
+      if (fadeT <= 0) {
+        const then = fadeThen;
+        fadeThen = null;
+        fadeT = 0;
+        then?.();
+      }
+    }
     if (sleeping > 0) {
       sleeping -= dt;
       if (!sleepSwitched && sleeping < 1.4) wakeUp();
       if (sleeping <= 0) pushHud();
-    } else if (playing) simulate(dt);
+    } else if (playing && fadeT <= 0) simulate(dt);
+    else if (playing) tickClock(dt);
 
     applyLight();
     for (const f of features) f.update?.(dt);
@@ -1650,6 +2325,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const sneaking = input.sneak;
     const slip = has(s, "slippers");
     const cp = camera.position;
+    const risky = !!stealing || featureStealing || carryingLoot(s);
     for (const n of npcs) {
       const asleep = n.state === "sleep";
       const far = phase !== "menu" && (n.x - cp.x) ** 2 + (n.z - cp.z) ** 2 > NPC_DRAW * NPC_DRAW && n.state !== "chase";
@@ -1663,15 +2339,18 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       n.p.root.position.z = n.z;
       n.p.root.position.y += groundHeight(n.x, n.z);
       const investigating = n.state === "investigate" || n.state === "search";
-      const range = viewRange(n.kind, sneaking, slip, investigating, dark);
+      const range = viewRange(n.kind, sneaking, slip, investigating, dark, rain);
       n.cone.scale.set(range, 1, range);
       n.cone.rotation.y = n.look;
       const chasing = n.state === "chase";
       const fooled = n.kind === "camper" && disguise(s) >= 2;
-      n.cone.visible = playing && n.state !== "cool" && n.state !== "return" && !chasing && n.state !== "report";
-      if (n.kind === "ranger") n.coneMat.color.setRGB(1, 0.75 - n.sus * 0.6, 0.2 - n.sus * 0.15);
-      else n.coneMat.color.setRGB(1, 1 - n.sus * 0.75, 0.55 - n.sus * 0.45);
-      n.coneMat.opacity = fooled ? 0.1 : 0.32 + n.sus * 0.3;
+      // Cones matter only when the monkey has loot or is stealing (that is all anyone cares about), so they are
+      // faint the rest of the time, and only drawn for people near the monkey.
+      const near = (n.x - M.x) ** 2 + (n.z - M.z) ** 2 < (range + 7) ** 2;
+      n.cone.visible = playing && !indoor && near && n.state !== "cool" && n.state !== "return" && !chasing && n.state !== "report";
+      if (n.kind === "ranger") n.coneMat.color.setRGB(1, 0.78 - n.sus * 0.6, 0.3 - n.sus * 0.2);
+      else n.coneMat.color.setRGB(1, 0.97 - n.sus * 0.72, 0.6 - n.sus * 0.45);
+      n.coneMat.opacity = (fooled && n.kind === "camper") ? 0.06 : (risky ? 0.2 : sneaking ? 0.12 : 0.07) + n.sus * 0.35;
       const curious = n.curious > 0 && n.sus < 0.05;
       const showMark = playing && (alarmed || chasing || n.sus > 0.05 || curious);
       n.marker.visible = showMark;
@@ -1682,7 +2361,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     }
     for (let i = 0; i < sleepMarks.length; i++) {
       const z = sleepMarks[i];
-      const on = npcs.some((n) => n.site === i && n.state === "sleep");
+      const on = dark && npcs.some((n) => n.site === i && n.state === "sleep");
       z.s.visible = on && phase !== "menu";
       if (on) {
         const k = (time * 0.5 + i * 0.37) % 1;
@@ -1694,12 +2373,17 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
 
     // Monkey visuals
     const gh = groundHeight(M.x, M.z);
-    const pose = mode ? mode.monkeyPose ?? "stand" : swimming ? "swim" : "stand";
-    monkey.root.position.set(M.x, gh + M.y, M.z);
-    monkey.root.rotation.y = M.yaw;
+    const pose = indoor ? "stand" : mode ? mode.monkeyPose ?? "stand" : swimming ? "swim" : "stand";
+    if (indoor) {
+      monkey.root.position.set(IP.x, 0, IP.z);
+      monkey.root.rotation.y = IP.yaw;
+    } else {
+      monkey.root.position.set(M.x, gh + M.y, M.z);
+      monkey.root.rotation.y = M.yaw;
+    }
     if (pose === "swim") animateMonkeySwim(monkey, time, playing ? M.speed : 0);
     else if (pose === "sit") animateMonkeySit(monkey, time, playing ? Math.min(1, M.speed / 2) : 0);
-    else animateMonkey(monkey, time, playing ? M.speed : 0, playing && sneaking, !!stealing);
+    else animateMonkey(monkey, time, playing ? (indoor ? IP.speed : M.speed) : 0, playing && sneaking, !!stealing);
     const sackOn = s.bag.length > 0 && !has(s, "backpack");
     monkey.sack.visible = sackOn;
     if (sackOn) monkey.sack.scale.setScalar(0.6 + s.bag.length * 0.12);
@@ -1715,6 +2399,11 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         if (done) continue;
         g.markerMat.map = canDeliver(s, g.id) ? TEX.ready : s.accepted[g.id] ? TEX.wait : TEX.job;
       }
+      if (hazelInMark) {
+        const hz = givers.find((g) => g.id === "hazel")!;
+        hazelInMark.s.visible = hz.marker.visible;
+        hazelInMark.m.map = hz.markerMat.map;
+      }
     }
 
     // Night lights
@@ -1726,37 +2415,101 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       fireLights.forEach((l, i) => l.position.set(near[i].c.x, groundHeight(near[i].c.x, near[i].c.z) + 1.4, near[i].c.z));
     }
 
+    // Rooms: windows follow the sky; the room's own animations
+    if (indoor) {
+      interiors.update(time, skyColor, night);
+      indoor.def.update?.(dt);
+    }
+
     // Camera
-    if (phase === "menu") {
+    if (indoor) {
+      /* the room camera is fixed (placed by interiors.fit on entering and on resize) */
+    } else if (phase === "menu") {
       const a = time * 0.06;
       camera.position.set(Math.sin(a) * 50, 30, Math.cos(a) * 50);
       camera.lookAt(0, 0, 0);
     } else if (!(mode?.camera && mode.camera(camera, dt))) {
-      const dist = 9;
-      const pitch = 0.5;
+      // A high storybook three-quarter view (~57° down), a little behind; it looks a bit ahead of the monkey
+      // so he sits just below the middle of the screen and more of the way ahead shows.
+      const portrait = camera.aspect < 1;
+      // (a little closer on a phone held sideways, so the monkey is not tiny on a short screen)
+      const dist = portrait ? 15 : camera.aspect > 1.9 ? 11.5 : 13.5;
+      const pitch = 0.99;
+      const ahead = 1.6;
       const baseY = gh + Math.max(M.y, -0.3);
+      const fx = Math.sin(camYaw);
+      const fz = Math.cos(camYaw);
       camWant.set(
-        M.x - Math.sin(camYaw) * dist * Math.cos(pitch),
-        baseY + 1 + dist * Math.sin(pitch),
-        M.z - Math.cos(camYaw) * dist * Math.cos(pitch),
+        M.x + fx * ahead - fx * dist * Math.cos(pitch),
+        baseY + 0.6 + dist * Math.sin(pitch),
+        M.z + fz * ahead - fz * dist * Math.cos(pitch),
       );
-      camera.position.lerp(camWant, 1 - Math.exp(-dt * 7));
-      const floor = groundHeight(camera.position.x, camera.position.z) + 0.8;
+      camera.position.lerp(camWant, 1 - Math.exp(-dt * 6));
+      const floor = groundHeight(camera.position.x, camera.position.z) + 2;
       if (camera.position.y < floor) camera.position.y = floor;
-      camera.lookAt(M.x, baseY + 1.1, M.z);
+      camLook.lerp(camAim.set(M.x + fx * ahead, baseY + 0.6, M.z + fz * ahead), 1 - Math.exp(-dt * 10));
+      camera.lookAt(camLook);
     }
     stars.position.copy(camera.position);
     const focusX = phase === "menu" ? 0 : M.x;
     const focusZ = phase === "menu" ? 0 : M.z;
     sun.target.position.set(focusX, phase === "menu" ? 0 : gh, focusZ);
     sun.position.copy(sun.target.position).addScaledVector(sunDir, 80);
-    const span = phase === "menu" ? 70 : 32;
-    if (sc.right !== span) {
-      sc.left = -span; sc.right = span; sc.top = span; sc.bottom = -span;
-      sc.updateProjectionMatrix();
-    }
+    camera.updateMatrixWorld();
+    updateArt();
   }
   const camWant = new THREE.Vector3();
+  const camLook = new THREE.Vector3();
+  const camAim = new THREE.Vector3();
+  const holeP = new THREE.Vector3();
+  const roomBlob = blobShadow(0.5);
+  const bufSize = new THREE.Vector2();
+
+  /** Visible and really out in the camp (not hidden, and not moved into a room's own scene). */
+  function shown(o: THREE.Object3D) {
+    let p: THREE.Object3D | null = o;
+    while (p) {
+      if (!p.visible) return false;
+      if (p === scene) return true;
+      p = p.parent;
+    }
+    return false;
+  }
+
+  /** Soft blob shadows under the characters, and the see-through hole round the monkey (render-only). */
+  function updateArt() {
+    ART_UNIFORMS.mcTime.value = time;
+    let n = 0;
+    const out = phase === "menu" ? false : !indoor;
+    if (monkey.root.visible && out) {
+      const sw = swimming || mode?.monkeyPose === "swim";
+      if (!sw) crowd.set(n++, monkey.root.position.x, monkey.root.position.y, monkey.root.position.z, 0.55);
+    }
+    for (const nn of npcs) if (nn.p.root.visible) crowd.set(n++, nn.p.root.position.x, nn.p.root.position.y, nn.p.root.position.z, 0.6);
+    for (const g of givers) if (shown(g.root)) crowd.set(n++, g.root.position.x, g.root.position.y, g.root.position.z, 0.8);
+    for (const f of shadowFollowers) {
+      if (!shown(f.o)) continue;
+      const e = f.o.matrixWorld.elements;
+      crowd.set(n++, e[12], e[13], e[14], f.r);
+    }
+    crowd.show(n);
+    roomBlob.visible = !!indoor;
+    if (indoor) {
+      if (roomBlob.parent !== interiors.scene) interiors.scene.add(roomBlob);
+      roomBlob.position.set(IP.x, 0.02, IP.z);
+    }
+    // The hole: monkey's head on screen; trees nearer to the camera than him are see-through there
+    const H = ART_UNIFORMS.mcHole.value;
+    const gh = monkey.root.position.y - M.y;
+    if (phase === "playing" && !indoor && monkey.root.visible) {
+      holeP.set(M.x, gh + M.y + 0.8, M.z);
+      const vz = holeP.clone().applyMatrix4(camera.matrixWorldInverse).z;
+      holeP.project(camera);
+      renderer.getDrawingBufferSize(bufSize);
+      H.set((holeP.x * 0.5 + 0.5) * bufSize.x, (holeP.y * 0.5 + 0.5) * bufSize.y, bufSize.y * 0.15, -vz);
+      ART_UNIFORMS.mcHoleY.value = gh + M.y + 0.7;
+    } else H.z = 0;
+  }
 
   function moveInfoAt(x: number, z: number): MoveInfo | null {
     for (const f of features) {
@@ -1777,7 +2530,28 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const sneaking = input.sneak;
     let moving = false;
     let hungerMul = 1;
-    if (mode) {
+    if (indoor) {
+      // Walking around inside a room: the fixed camera looks towards -z, so "up" on the joystick is -z
+      let mx = input.x;
+      let mz = -input.y;
+      const len = Math.hypot(mx, mz);
+      if (len > 1) {
+        mx /= len;
+        mz /= len;
+      }
+      const amount = Math.hypot(mx, mz);
+      const top = (sneaking ? 1.8 : 3.2) * (s.hunger < 15 ? 0.75 : 1);
+      IP.speed = amount * top;
+      moving = amount > 0.05;
+      if (moving) {
+        IP.x += mx * top * dt;
+        IP.z += mz * top * dt;
+        IP.yaw += wrap(Math.atan2(mx, mz) - IP.yaw) * Math.min(1, dt * 12);
+      }
+      roomPush(IP, MONKEY_R, indoor.shape, indoor.blocks);
+      M.speed = 0;
+      swimming = false;
+    } else if (mode) {
       // A mode may end itself (ctx.clearMode) or hand over to another inside its own update.
       mode.update(dt, input);
       swimming = (mode as ControlMode | null)?.monkeyPose === "swim";
@@ -1817,8 +2591,30 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     }
     offLimitsTime = offLimits() ? offLimitsTime + dt : 0;
 
-    hidden = !swimming && hides.some((h) => Math.hypot(h.x - M.x, h.z - M.z) < h.r);
-    inSafe = Math.hypot(HOME.x - M.x, HOME.z - M.z) < HOME.safe;
+    hidden = !indoor && !swimming && hides.some((h) => Math.hypot(h.x - M.x, h.z - M.z) < h.r);
+
+    // Footsteps: running is noisy, sneaking is silent
+    stepT -= dt;
+    heardT = Math.max(0, heardT - dt);
+    if (!indoor && !mode && !swimming && moving && stepT <= 0) {
+      let mask = 0;
+      for (const f of features) if (f.quiet) mask = Math.max(mask, clamp(f.quiet(M.x, M.z) || 0, 0, 1));
+      const loud = footstepLoud(M.speed, sneaking) * (1 - mask);
+      if (loud > 0.02) {
+        stepT = STEP_EVERY;
+        makeNoise(M.x, M.z, loud, true);
+      }
+    }
+    // Rain: campers shelter in their tents and RVs like at night
+    const shelterNow = rain > 0.5;
+    if (shelterNow !== sheltering) {
+      sheltering = shelterNow;
+      if (!dark) {
+        toast(shelterNow
+          ? "☔ Rain! The campers ran into their tents. Rangers can't see as far in the rain."
+          : "🌤️ The rain stopped. The campers are coming back out.", "info");
+      }
+    }
 
     // Hunger
     if (!mode?.pausesHunger && tickHunger(s, dt * hungerMul, moving)) {
@@ -1849,6 +2645,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
             sfx.steal();
             toast(`${ITEMS[k].emoji} Got the ${ITEMS[k].name}!${unseen ? " Sneaky!" : ""}`, "good");
             badges();
+            emit({ type: "steal", item: k, x: sp.x, z: sp.z, by: "camp" });
           }
           stealing = null;
           target = null;
@@ -1879,20 +2676,21 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       const busy = n.kind === "camper"
         ? n.state === "alarm" || n.state === "report" || n.state === "return" || n.state === "cool" || n.state === "sleep"
         : n.state === "chase" || offLimits();
-      const canNotice = !inSafe && M.invuln <= 0 && !busy && !watchersOff;
+      const canNotice = !indoor && M.invuln <= 0 && !busy && !watchersOff;
       let rate = 0;
       if (canNotice && dist < 20) {
         const isBlocked = blocked(n.x, n.z, M.x, M.z);
         rate = seeRate({
-          watcher: n.kind, dist, angle: angleTo(n), sneaking, stealing: !!stealing, carrying,
-          hidden: hidden && dist > 2.2, blocked: isBlocked,
-          disguise: dis, slippers: slip, investigating, dark,
+          watcher: n.kind, dist, angle: angleTo(n), sneaking, stealing: !!stealing || featureStealing, carrying,
+          hidden: hidden && dist > HIDE_SPOT_DIST, blocked: isBlocked,
+          disguise: dis, slippers: slip, investigating, dark, rain,
         });
         // Campers glance at a harmless monkey ("?") but don't raise the alarm
-        if (n.kind === "camper" && rate === 0 && !stealing && !carrying && dis < 2 && dist < 7 && !hidden && !isBlocked &&
+        if (n.kind === "camper" && rate === 0 && !stealing && !featureStealing && !carrying && dis < 2 && dist < 7 && !hidden && !isBlocked &&
           angleTo(n) < 1.05) n.curious = 1.2;
       }
       n.curious = Math.max(0, n.curious - dt);
+      n.heard = Math.max(0, n.heard - dt);
       if (rate > 0) n.sus = Math.min(1, n.sus + rate * dt);
       else if (n.state !== "chase" && n.state !== "alarm") n.sus = Math.max(0, n.sus - dt * 0.3);
 
@@ -1933,17 +2731,18 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   }
 
   function updateCamper(n: Npc, dt: number) {
-    if (dark && (n.state === "idle" || n.state === "walk" || n.state === "cool")) {
+    const inside = dark || sheltering; // asleep at night, sheltering from the rain
+    if (inside && (n.state === "idle" || n.state === "walk" || n.state === "cool" || n.state === "investigate")) {
       n.state = "sleep";
       n.sus = 0;
       n.speed = 0;
       n.x = n.homeX;
       n.z = n.homeZ;
-    } else if (!dark && n.state === "sleep") {
+    } else if (!inside && n.state === "sleep") {
       n.state = "idle";
       n.timer = 1 + Math.random() * 2;
     }
-    if (n.sus >= 1 && (n.state === "idle" || n.state === "walk")) {
+    if (n.sus >= 1 && (n.state === "idle" || n.state === "walk" || n.state === "investigate")) {
       n.state = "alarm";
       n.timer = 1.1;
       n.look = 0;
@@ -1978,6 +2777,17 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         if (d < 0.4 || n.timer <= 0) {
           n.state = "idle";
           n.timer = 2 + Math.random() * 5;
+          n.speed = 0;
+        }
+        break;
+      }
+      case "investigate": {
+        // Heard something: a few steps towards it, then a good look around (sight does the rest)
+        n.timer -= dt;
+        const d = moveToward(n, n.tx, n.tz, 1.5, dt);
+        if (d < 0.4 || n.timer <= 0) {
+          n.state = "idle";
+          n.timer = 2.5;
           n.speed = 0;
         }
         break;
@@ -2019,6 +2829,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
             r.state = "investigate";
             r.tx = n.seenX;
             r.tz = n.seenZ;
+            r.timer = INVESTIGATE_MAX;
+            r.heard = 0;
             r.sus = Math.max(r.sus, 0.5);
             toast("👮 The camper told a ranger! The ranger is coming to look.", "bad");
           }
@@ -2073,8 +2885,11 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       }
       case "investigate": {
         n.look *= 0.9;
-        const d = moveToward(n, n.tx, n.tz, 3.4, dt);
-        if (d < 0.8 || (n.speed === 0 && d < 4)) {
+        // Walking to a camper's report is quick; checking a noise is a careful walk
+        n.timer -= dt;
+        const d = moveToward(n, n.tx, n.tz, n.heard > 0 ? 2.3 : 3.4, dt);
+        // (a time limit too: a spot behind a tent or across the lake must not keep him walking for ever)
+        if (d < 0.8 || (n.speed === 0 && d < 4) || n.timer <= 0) {
           n.state = "search";
           n.timer = 3.5;
         }
@@ -2101,7 +2916,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       }
       case "chase": {
         n.look = 0;
-        if (inSafe) {
+        // (Home is no longer a safe zone: the door won't even open during a chase. This is just a safety net.)
+        if (indoor) {
           endChase(n, true);
           break;
         }
@@ -2110,19 +2926,27 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
           endChase(n, true);
           break;
         }
-        if (canSeeMonkey(n, 26)) {
+        if (canSeeMonkey(n, CHASE_SIGHT)) {
           n.tx = M.x;
           n.tz = M.z;
           n.lost = 0;
         } else {
           n.lost += dt;
         }
-        moveToward(n, n.tx, n.tz, 4.7, dt);
-        if (n.lost > 2.5) {
+        moveToward(n, n.tx, n.tz, CHASE_SPEED, dt);
+        if (n.lost > CHASE_LOSE) {
+          if (hidden) toast("🌿 The ranger lost you in the bush!", "good");
           endChase(n, true);
           break;
         }
-        if (dist < 1.0 && M.invuln <= 0 && !offLimits()) caught("ranger");
+        // Out-run him: stay far ahead for a moment and he runs out of puff
+        n.far = dist > OUTRUN_DIST ? n.far + dt : 0;
+        if (n.far > OUTRUN_TIME) {
+          toast("😮‍💨 The ranger is out of puff! You out-ran him.", "good");
+          endChase(n, true);
+          break;
+        }
+        if (dist < CATCH_DIST && M.invuln <= 0 && !offLimits()) caught("ranger");
         break;
       }
       default:
@@ -2138,6 +2962,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     camera.aspect = w / h;
     camera.fov = w / h < 1 ? 70 : 55;
     camera.updateProjectionMatrix();
+    if (indoor) interiors.fit(w / h);
   }
   const ro = new ResizeObserver(resize);
   ro.observe(mount);
@@ -2154,7 +2979,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const dt = clamp(raw, 0, 0.05);
     last = now;
     update(dt);
-    renderer.render(scene, camera);
+    if (indoor) renderer.render(interiors.scene, interiors.camera);
+    else renderer.render(scene, camera);
     if (adaptive && phase === "playing" && raw < 1) {
       slowT = raw > 1 / 28 ? slowT + raw : Math.max(0, slowT - raw * 0.5);
       if (slowT > 3 && pixelRatio > 1) {
@@ -2171,14 +2997,17 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     paths: allPaths,
     pond: POND,
     dock: DOCK,
-    home: { x: HOME.x, z: HOME.z, r: HOME.safe },
+    home: { x: TREEHOUSE.x, z: TREEHOUSE.z, r: 0 },
+    big: TRAVEL_BIG,
     camps: CAMPS.map((c) => ({ x: c.x, z: c.z })),
     rvs: RVS.map((r) => ({ x: r.x, z: r.z })),
     camp: CAMP_FLAT,
+    town: { x0: TOWN.x0, x1: TOWN.x1, z0: TOWN.z0, z1: TOWN.z1 },
+    townRoad: TOWN_ROAD,
     lines: features.flatMap((f) => f.mapLines ?? []),
     places: [
-      { emoji: "🏠", label: "Home", x: HOME.x - 4.5, z: HOME.z + 3.5 },
-      { emoji: "🛍️", label: "Hazel's Shop", x: SHOP.x, z: SHOP.z },
+      { emoji: "🏠", label: "Home", x: TREEHOUSE.x, z: TREEHOUSE.z, go: [TREEHOUSE_DOOR.x + 1, TREEHOUSE_DOOR.z] },
+      { emoji: "🌰", label: "Hazel's Shop", x: TREE_SHOP.x, z: TREE_SHOP.z, go: [TREE_SHOP_DOOR.x, TREE_SHOP_DOOR.z + 0.6] },
       { emoji: "👮", label: "Rangers", x: STATION.x, z: STATION.z },
       { emoji: "🕳️", label: "Bear Cave", x: CAVE.x, z: CAVE.z },
       { emoji: "🐻", label: "Bruno", x: GIVER_POS.bruno.x, z: GIVER_POS.bruno.z },
@@ -2189,14 +3018,68 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   };
 
   const engine: Engine = {
-    start(saved) {
+    start(saved, save) {
       initAudio();
       reset(saved);
+      if (save) {
+        applyGameSave(s, save);
+        clockT = save.clock * DAY_LEN;
+        night = nightAmount(save.clock);
+        dark = night > 0.5;
+        duskWarned = night > 0.05;
+        // The rangers the park hired in this game are back at work (quietly)
+        const want = START_RANGERS + Math.min(2, Math.floor(s.stats.jobsDone / 4));
+        rangers.forEach((r, i) => {
+          r.active = i < want;
+          r.p.root.visible = r.active;
+        });
+        hired = Math.max(hired, want);
+        for (const n of npcs) resetNpc(n);
+      }
       phase = "playing";
       camera.position.set(M.x - 6, 6, M.z - 6);
       pushHud();
     },
+    setSettings(v) {
+      for (const k of ["music", "sound", "haptics"] as const) if (typeof v[k] === "boolean") settings[k] = v[k]!;
+      applyVolumes();
+      try {
+        localStorage.setItem(GLOBAL_KEYS.settings, JSON.stringify(settings));
+      } catch {
+        /* private mode */
+      }
+    },
+    settings: () => ({ ...settings }),
+    eatAt(i) {
+      if (phase !== "playing" && phase !== "dialog") return;
+      initAudio();
+      const k = eatItem(s, i);
+      if (k) {
+        sfx.eat();
+        toast(`${ITEMS[k].emoji} Munch munch!`, "good");
+        badges();
+      } else sfx.error();
+      pushHud();
+    },
+    drop(i) {
+      const k = s.bag[i];
+      if (k == null || (phase !== "playing" && phase !== "dialog")) return;
+      s.bag.splice(i, 1);
+      sfx.tone("sine", 420, 260, 0.12, 0.06);
+      toast(`${ITEMS[k].emoji} You left the ${ITEMS[k].name.toLowerCase()} behind.`, "info");
+      pushHud();
+    },
+    snapshot: () => gameSave(s, clockT / DAY_LEN),
+    pages: () => features.flatMap((f) => {
+      try {
+        return f.pages?.() ?? [];
+      } catch {
+        return [];
+      }
+    }),
+    tries: () => features.flatMap((f) => f.tries ?? []),
     toMenu() {
+      leaveNow("menu");
       endMode("menu");
       phase = "menu";
       curTalk = null;
@@ -2205,18 +3088,19 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     },
     setMuted(m) {
       muted = m;
-      if (master) master.gain.value = m ? 0 : 0.7;
+      applyVolumes();
     },
     action() {
-      if (phase !== "playing" || stealing || sleeping > 0 || !target) return;
+      if (phase !== "playing" || stealing || sleeping > 0 || fadeT > 0 || !target) return;
       initAudio();
       target.act();
       pushHud();
     },
-    alt() {
-      if (phase !== "playing" || sleeping > 0 || !altNow) return;
+    alt(i = 0) {
+      const a = altsNow[i];
+      if (phase !== "playing" || sleeping > 0 || fadeT > 0 || !a) return;
       initAudio();
-      altNow.act();
+      a.act();
       findTarget();
       pushHud();
     },
@@ -2300,7 +3184,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     allBadges: () => [...BADGES, ...extraBadges],
     mapData: () => mapInfo,
     sell(i) {
-      const c = sell(s, i);
+      const c = sellToHazel(s, i);
       if (c) {
         sfx.coin();
         badges();
@@ -2310,13 +3194,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     },
     sellAll() {
       let total = 0;
-      const wanted = wantedItems(s);
-      for (let i = s.bag.length - 1; i >= 0; i--) {
-        const k = s.bag[i];
-        if (isFood(k) || wanted.includes(k)) continue;
-        if (isFish(k) && GUIDE.includes(k) && !s.guide.includes(k)) continue; // Otis wants to see it first
-        total += sell(s, i);
-      }
+      // Hazel buys camper stuff and treasure, never fish (and not what friends are waiting for)
+      for (const i of hazelSellAll(s).reverse()) total += sellToHazel(s, i);
       if (total) {
         sfx.coin();
         badges();
@@ -2326,8 +3205,10 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     },
     game: () => s,
     rotateCamera(d) {
-      camYaw -= d;
+      if (!indoor) camYaw -= d;
     },
+    travel: (x, z, near) => travel(x, z, !!near),
+    travelCheck: () => travelWhy(),
     dispose() {
       renderer.setAnimationLoop(null);
       ro.disconnect();
@@ -2348,6 +3229,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   if (debugOn) {
     (window as unknown as { __mc: unknown }).__mc = {
       teleport(x: number, z: number, yaw?: number) {
+        leaveNow("teleport");
         endMode("cleared");
         M.x = x;
         M.z = z;
@@ -2386,7 +3268,19 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       phase: () => phase,
       mode: () => mode?.id ?? null,
       player: () => ({ ...M, swimming }),
-      npcs: () => npcs.map((n) => ({ kind: n.kind, x: n.x, z: n.z, state: n.state, active: n.active, sus: n.sus })),
+      npcs: () => npcs.map((n) => ({ kind: n.kind, x: n.x, z: n.z, yaw: n.yaw, state: n.state, active: n.active, sus: n.sus, heard: n.heard, tx: n.tx, tz: n.tz })),
+      /** Put a camper or ranger somewhere (index into npcs()), facing yaw. */
+      placeNpc(i: number, x: number, z: number, yaw: number, state?: NpcState) {
+        const n = npcs[i];
+        if (!n) return;
+        n.x = x;
+        n.z = z;
+        n.yaw = yaw;
+        n.look = 0;
+        if (state) n.state = state;
+        if (n.kind === "ranger") n.route = [[x, z], [x + Math.sin(yaw) * 0.01, z + Math.cos(yaw) * 0.01]];
+        n.wp = 0;
+      },
       /** Visible meshes/sprites inside the camera view, grouped by name/type (to find draw-call hogs). */
       census() {
         const fr = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -2410,6 +3304,50 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         resize();
       },
       perf: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries, px: renderer.getPixelRatio() }),
+      enter: (id: string) => enterInterior(id),
+      exit: () => exitInterior("door"),
+      indoors: () => indoor?.def.id ?? null,
+      /** Inside a room: walk to room coordinates instantly. */
+      indoorAt(x: number, z: number) {
+        IP.x = x;
+        IP.z = z;
+      },
+      ip: () => ({ ...IP }),
+      hides: () => hides.map((h) => [h.x, h.z]),
+      dialog: () => phase,
+      travel: (x: number, z: number, near?: boolean) => travel(x, z, !!near),
+      forceChase() {
+        const r = nearestRanger(M.x, M.z);
+        if (r) {
+          r.x = M.x + 8;
+          r.z = M.z;
+          startChase(r);
+        }
+        return r ? { x: r.x, z: r.z } : null;
+      },
+      /** Everyone forgets the monkey (ends chases and reports). */
+      calm() {
+        for (const n of npcs) resetNpc(n);
+        pushHud();
+      },
+      emit: (e: GameEvent) => emit(e),
+      noSpawn: (x: number, z: number) => noSpawn(x, z),
+      look: () => ({ ...wLook, hemi: hemi.intensity, sun: sun.intensity, fogNear: fog.near, fogFar: fog.far }),
+      lives(n: number) {
+        s.lives = n;
+        pushHud();
+      },
+      /** Weather: 0 dry … 1 pouring (what the weather feature would set). */
+      rain(r: number) {
+        ctx.weather.set(r);
+      },
+      noise: (x: number, z: number, loud: number) => makeNoise(x, z, loud, true),
+      settings: () => ({ ...settings }),
+      decor: () => ({ defs: Array.from(decorDefs.keys()), built: Array.from(decorBuilt), owned: [...stuff.decor] }),
+      ctx,
+      hunger(n: number) {
+        s.hunger = n;
+      },
       act: () => engine.action(),
       alt: () => engine.alt(),
       choose: (i: number) => engine.choose(i),

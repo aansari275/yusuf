@@ -14,6 +14,17 @@
 //   save: JSON.stringify(saveTreasure(tr)); load: loadTreasure(JSON.parse(raw)).
 //
 // Item ids are plain strings: "goldcoin", "fossil", "gem", "crown".
+//
+// Dirt pits (no shovel needed) are a second, simpler kind of digging on top of the treasure:
+//   rollPits(tr, day, isFree)                   // first morning: PITS_PER_DAY round brown pits in the camp
+//   refillPits(tr, day, isFree)                 // every new morning: dug pits fill up again, a few move
+//   wildPitInCell(i, j, ground)                 // out in the wild: at most one pit per WILD_CELL square
+//   pitAt(tr, x, z, now, wildPits)              // the pit within reach (dug or not)
+//   digPit(tr, pit, now, hasShovel, Math.random) // always coins (5-15, sometimes a 30-50 jackpot), maybe a bonus item
+//   hold for pitDigTime(hasShovel) seconds first.
+
+import { KART_ROAD, KART_VALLEY, SHOP, TOWN, TOWN_ROAD, VALLEY_ROAD } from "./layout";
+import type { XZ } from "./layout";
 
 // ── Tuning ──────────────────────────────────────────────────────────────────
 
@@ -111,6 +122,14 @@ export interface TreasureSpot {
   dug: boolean;
 }
 
+/** A round brown dirt pit. Camp pits refill every morning; wild pits refill WILD_REFILL seconds after digging. */
+export interface Pit {
+  id: string;
+  x: number;
+  z: number;
+  wild: boolean;
+}
+
 export interface TreasureState {
   day: number; // -1 before the first rollDay
   spots: TreasureSpot[];
@@ -119,6 +138,13 @@ export interface TreasureState {
   socks: number;
   found: Record<TreasureId, number>; // how many of each special find
   badges: string[];
+  /** Today's camp pits. */
+  pits: Pit[];
+  /** Pit id → game time (seconds) it was dug. Camp pits stay dug until the morning. */
+  dugPits: Record<string, number>;
+  pitsDug: number; // all time
+  pitCoins: number; // all time
+  jackpots: number; // all time
 }
 
 export const newTreasureState = (): TreasureState => ({
@@ -129,6 +155,11 @@ export const newTreasureState = (): TreasureState => ({
   socks: 0,
   found: { goldcoin: 0, fossil: 0, gem: 0, crown: 0 },
   badges: [],
+  pits: [],
+  dugPits: {},
+  pitsDug: 0,
+  pitCoins: 0,
+  jackpots: 0,
 });
 
 const dist = (ax: number, az: number, bx: number, bz: number) => Math.hypot(ax - bx, az - bz);
@@ -275,6 +306,337 @@ export function dig(s: TreasureState, spot: TreasureSpot | null, rnd: () => numb
   return res;
 }
 
+// ── Dirt pits ───────────────────────────────────────────────────────────────
+
+/** How many pits the camp has every day. */
+export const PITS_PER_DAY = 9;
+/** Pits are at least this far apart, and this far from a treasure spot. */
+export const PIT_SPACING = 7;
+export const PIT_SPOT_GAP = 5;
+/** Pits keep this far from the home and the shop centres (they are being rebuilt bigger). */
+export const PIT_BUILDING_CLEAR = 10;
+export const PIT_KEEP_OUT: { x: number; z: number; r: number }[] = [
+  { x: HOME.x, z: HOME.z, r: PIT_BUILDING_CLEAR },
+  { x: SHOP.x, z: SHOP.z, r: PIT_BUILDING_CLEAR },
+];
+/** Roads a pit must keep off (centre line, clearance in metres). */
+export const PIT_ROADS: { line: XZ[]; clear: number }[] = [
+  { line: KART_ROAD, clear: 3.6 },
+  // The road south to Maple Town runs along x = 0 from about z = 50 out of the camp.
+  { line: [[TOWN_ROAD.x, 50], [TOWN_ROAD.x, TOWN_ROAD.z1]], clear: TOWN_ROAD.w / 2 + 3 },
+];
+/** The pit radius (brown patch + rim) and how close you must be to dig it. */
+export const PIT_RADIUS = 1.3;
+export const PIT_REACH = 2.0;
+/** Seconds to dig a pit with your paws, or with the shovel. */
+export const PIT_DIG_PAWS = 2.2;
+export const PIT_DIG_SHOVEL = 1.0;
+/** The shovel digs deeper: this many times the coins. */
+export const SHOVEL_BONUS = 1.5;
+/** Coins in a normal pit, and in a jackpot pit. */
+export const PIT_COINS_MIN = 5;
+export const PIT_COINS_MAX = 15;
+export const JACKPOT_MIN = 30;
+export const JACKPOT_MAX = 50;
+export const JACKPOT_CHANCE = 0.06;
+/** Now and then a pit also has a bonus item (on top of the coins). */
+export const PIT_BONUS_CHANCE = 0.1;
+export const PIT_BONUS: Partial<Record<TreasureId, number>> = { goldcoin: 2, fossil: 1 };
+/** Points for digging a pit (and a jackpot). */
+export const PIT_POINTS = 15;
+export const JACKPOT_POINTS = 60;
+/** How many pits move to a new place each morning (the rest refill where they are). */
+export const PITS_MOVED_PER_DAY = 3;
+/** A dug wild pit fills up again after this many seconds of play. */
+export const WILD_REFILL = 180;
+/** The wild is split into squares this big; each square has at most one pit. */
+export const WILD_CELL = 36;
+export const WILD_PIT_CHANCE = 0.5;
+/** Wild pits only sit on gentle ground: rise over run across the pit, and height change across it. */
+export const WILD_MAX_SLOPE = 0.28;
+export const WILD_MAX_DROP = 0.6;
+/** Wild pits keep this far from the camp square, the kart valley, the town and their roads. */
+export const WILD_ZONE_MARGIN = 16;
+const CAMP_SQUARE = 75;
+
+export const pitRng = (day: number): (() => number) => mulberry32((Math.imul(day + 7, 0x2545f491) ^ 0x9175) >>> 0);
+
+function segDist(x: number, z: number, a: XZ, b: XZ) {
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const l2 = dx * dx + dz * dz;
+  const t = l2 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / l2)) : 0;
+  return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t);
+}
+
+/** Is (x, z) within `d` of a pit road? */
+export function nearPitRoad(x: number, z: number, extra = 0) {
+  return PIT_ROADS.some(({ line, clear }) => line.some((p, i) => i < line.length - 1 && segDist(x, z, p, line[i + 1]) < clear + extra));
+}
+
+/** The camp-side rules for a pit at (x, z) (isFree from the game decides the rest). */
+export function campPitOk(x: number, z: number) {
+  const span = MAP_HALF - EDGE_MARGIN;
+  if (Math.abs(x) > span || Math.abs(z) > span) return false;
+  if (PIT_KEEP_OUT.some((k) => dist(x, z, k.x, k.z) < k.r)) return false;
+  return !nearPitRoad(x, z);
+}
+
+function placePit(s: TreasureState, day: number, k: number, isFree: (x: number, z: number) => boolean, rnd: () => number, others: Pit[]): Pit | null {
+  const span = MAP_HALF - EDGE_MARGIN;
+  for (let tries = 0; tries < 400; tries++) {
+    const x = Math.round((rnd() * 2 - 1) * span * 10) / 10;
+    const z = Math.round((rnd() * 2 - 1) * span * 10) / 10;
+    if (!campPitOk(x, z)) continue;
+    if (others.some((p) => dist(x, z, p.x, p.z) < PIT_SPACING)) continue;
+    if (s.spots.some((p) => dist(x, z, p.x, p.z) < PIT_SPOT_GAP)) continue;
+    if (!isFree(x, z)) continue;
+    return { id: `camp:${day}:${k}`, x, z, wild: false };
+  }
+  return null;
+}
+
+/** Digs fresh pits all over the camp (the first morning of a game). Forgets which pits were dug. */
+export function rollPits(s: TreasureState, day: number, isFree: (x: number, z: number) => boolean, rnd: () => number = pitRng(day)): Pit[] {
+  s.pits = [];
+  s.dugPits = {};
+  for (let k = 0; k < PITS_PER_DAY; k++) {
+    const p = placePit(s, day, k, isFree, rnd, s.pits);
+    if (!p) break;
+    s.pits.push(p);
+  }
+  return s.pits;
+}
+
+/**
+ * A new morning: every camp pit fills up again, PITS_MOVED_PER_DAY of them move to a new place (and any that
+ * now sit on a treasure spot or on blocked ground move too). Dug wild pits keep their own timers.
+ */
+export function refillPits(s: TreasureState, day: number, isFree: (x: number, z: number) => boolean, rnd: () => number = pitRng(day)): Pit[] {
+  for (const p of s.pits) delete s.dugPits[p.id];
+  const move = new Set<number>();
+  for (let k = 0; k < PITS_MOVED_PER_DAY && s.pits.length; k++) move.add(Math.floor(rnd() * s.pits.length));
+  s.pits.forEach((p, i) => {
+    if (s.spots.some((q) => dist(p.x, p.z, q.x, q.z) < PIT_SPOT_GAP) || !isFree(p.x, p.z)) move.add(i);
+  });
+  const kept = s.pits.filter((_, i) => !move.has(i));
+  const out = [...kept];
+  for (let k = 0; out.length < PITS_PER_DAY && k < PITS_PER_DAY; k++) {
+    const p = placePit(s, day, k, isFree, rnd, out);
+    if (!p) break;
+    out.push(p);
+  }
+  s.pits = out;
+  return s.pits;
+}
+
+/** Is this pit dug (still a hole) at game time `now`? */
+export function pitDug(s: TreasureState, p: Pit, now: number) {
+  const t = s.dugPits[p.id];
+  if (t === undefined) return false;
+  if (p.wild && now - t >= WILD_REFILL) {
+    delete s.dugPits[p.id];
+    return false;
+  }
+  return true;
+}
+
+/** Seconds until a dug wild pit is full again (0 if it is full; Infinity for a camp pit = tomorrow). */
+export function pitRefillIn(s: TreasureState, p: Pit, now: number) {
+  if (!pitDug(s, p, now)) return 0;
+  return p.wild ? WILD_REFILL - (now - s.dugPits[p.id]) : Infinity;
+}
+
+/** The nearest pit (camp or the given wild ones) within reach, dug or not. */
+export function pitAt(s: TreasureState, x: number, z: number, wild: Pit[] = [], reach = PIT_REACH): Pit | null {
+  let best: Pit | null = null;
+  let bestD = reach;
+  for (const list of [s.pits, wild]) {
+    for (const p of list) {
+      const d = dist(x, z, p.x, p.z);
+      if (d <= bestD) {
+        best = p;
+        bestD = d;
+      }
+    }
+  }
+  return best;
+}
+
+export const pitDigTime = (shovel: boolean) => (shovel ? PIT_DIG_SHOVEL : PIT_DIG_PAWS);
+
+export interface PitLoot {
+  coins: number;
+  jackpot: boolean;
+  bonus: TreasureId | null;
+  points: number;
+}
+
+/**
+ * What a pit gives. Uses rnd() in this order: jackpot?, how many coins, bonus?, which bonus.
+ * Always at least PIT_COINS_MIN coins: a pit is never a dud.
+ */
+export function pitLoot(rnd: () => number, shovel: boolean): PitLoot {
+  const jackpot = rnd() < JACKPOT_CHANCE;
+  const [lo, hi] = jackpot ? [JACKPOT_MIN, JACKPOT_MAX] : [PIT_COINS_MIN, PIT_COINS_MAX];
+  const base = lo + Math.min(hi - lo, Math.floor(rnd() * (hi - lo + 1)));
+  const coins = shovel ? Math.round(base * SHOVEL_BONUS) : base;
+  let bonus: TreasureId | null = null;
+  if (rnd() < PIT_BONUS_CHANCE) {
+    const kinds = Object.keys(PIT_BONUS) as TreasureId[];
+    const total = kinds.reduce((n, k) => n + PIT_BONUS[k]!, 0);
+    let at = Math.min(Math.max(rnd(), 0), 0.999999) * total;
+    bonus = kinds[kinds.length - 1];
+    for (const k of kinds) {
+      at -= PIT_BONUS[k]!;
+      if (at < 0) {
+        bonus = k;
+        break;
+      }
+    }
+  }
+  return { coins, jackpot, bonus, points: jackpot ? JACKPOT_POINTS : PIT_POINTS };
+}
+
+/** Average coins from one pit (for balancing). */
+export function pitExpectedCoins(shovel: boolean) {
+  const normal = (PIT_COINS_MIN + PIT_COINS_MAX) / 2;
+  const jack = (JACKPOT_MIN + JACKPOT_MAX) / 2;
+  const avg = (1 - JACKPOT_CHANCE) * normal + JACKPOT_CHANCE * jack;
+  return shovel ? avg * SHOVEL_BONUS : avg;
+}
+
+export interface PitResult extends PitLoot {
+  /** false if the pit was already dug (nothing happens). */
+  ok: boolean;
+  firstFind: boolean;
+  message: string;
+  emoji: string;
+  newBadges: TreasureBadge[];
+}
+
+/** Digs a pit at game time `now`. The caller adds res.coins / res.points and handles res.bonus (bag may be full). */
+export function digPit(s: TreasureState, pit: Pit, now: number, shovel: boolean, rnd: () => number = Math.random): PitResult {
+  if (pitDug(s, pit, now)) {
+    return {
+      ok: false, coins: 0, jackpot: false, bonus: null, points: 0, firstFind: false, newBadges: [], emoji: "🕳️",
+      message: pit.wild ? "This pit is empty. It fills up again soon!" : "This pit is empty. Come back tomorrow!",
+    };
+  }
+  s.dugPits[pit.id] = now;
+  const loot = pitLoot(rnd, shovel);
+  s.pitsDug++;
+  s.pitCoins += loot.coins;
+  if (loot.jackpot) s.jackpots++;
+  let firstFind = false;
+  if (loot.bonus) {
+    firstFind = s.found[loot.bonus] === 0;
+    s.found[loot.bonus]++;
+  }
+  const extra = loot.bonus ? ` …and a ${treasureInfo(loot.bonus).name}!` : "";
+  return {
+    ok: true,
+    ...loot,
+    firstFind,
+    emoji: loot.jackpot ? "💰" : "🪙",
+    message: loot.jackpot ? `JACKPOT! ${loot.coins} coins!${extra}` : `${loot.coins} coins!${extra}`,
+    newBadges: checkTreasureBadges(s),
+  };
+}
+
+// ── Wild pits ──
+
+/** What the wild pit placer needs to know about the ground. */
+export interface PitGround {
+  /** Ground height at (x, z). */
+  height: (x: number, z: number) => number;
+  /** Water (a lake) at or near (x, z)? */
+  water?: (x: number, z: number) => boolean;
+  /** Something in the way (a tree, a rock, a landmark)? */
+  blocked?: (x: number, z: number) => boolean;
+}
+
+function inRect(x: number, z: number, r: { x0: number; x1: number; z0: number; z1: number }, m: number) {
+  return x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m;
+}
+
+/** Is (x, z) out in the wild, away from the camp, the kart valley, the town and their roads? */
+export function inWildZone(x: number, z: number) {
+  const m = WILD_ZONE_MARGIN;
+  if (Math.abs(x) < CAMP_SQUARE + m && Math.abs(z) < CAMP_SQUARE + m) return false;
+  if (inRect(x, z, KART_VALLEY, m)) return false;
+  if (inRect(x, z, { x0: VALLEY_ROAD.x0, x1: VALLEY_ROAD.x1, z0: VALLEY_ROAD.z - VALLEY_ROAD.w / 2, z1: VALLEY_ROAD.z + VALLEY_ROAD.w / 2 }, m)) return false;
+  if (inRect(x, z, TOWN, m)) return false;
+  if (inRect(x, z, { x0: TOWN_ROAD.x - TOWN_ROAD.w / 2, x1: TOWN_ROAD.x + TOWN_ROAD.w / 2, z0: TOWN_ROAD.z0, z1: TOWN_ROAD.z1 }, m)) return false;
+  return true;
+}
+
+/** How tilted the ground is across a pit at (x, z): the steepest rise over run and the biggest height change. */
+export function pitTilt(g: PitGround, x: number, z: number) {
+  const h0 = g.height(x, z);
+  const r = PIT_RADIUS + 0.4;
+  let drop = 0;
+  let slope = 0;
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    const h = g.height(x + Math.cos(a) * r, z + Math.sin(a) * r);
+    drop = Math.max(drop, Math.abs(h - h0));
+    slope = Math.max(slope, Math.abs(h - h0) / r);
+  }
+  return { slope, drop };
+}
+
+/** Is (x, z) a good place for a wild pit? */
+export function wildPitOk(g: PitGround, x: number, z: number) {
+  if (!inWildZone(x, z)) return false;
+  const t = pitTilt(g, x, z);
+  if (t.slope > WILD_MAX_SLOPE || t.drop > WILD_MAX_DROP) return false;
+  if (g.water) {
+    if (g.water(x, z)) return false;
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      if (g.water(x + Math.cos(a) * 3.5, z + Math.sin(a) * 3.5)) return false;
+    }
+  }
+  return !(g.blocked && g.blocked(x, z));
+}
+
+/** Seeded number for a wild cell (the same every game). */
+function cellRng(i: number, j: number) {
+  return mulberry32((Math.imul(i | 0, 0x27d4eb2d) ^ Math.imul(j | 0, 0x165667b1) ^ 0x51f15e) >>> 0);
+}
+
+/** The pit in wild square (i, j), or null. Deterministic: the same square always gives the same pit. */
+export function wildPitInCell(i: number, j: number, g: PitGround): Pit | null {
+  const rnd = cellRng(i, j);
+  if (rnd() >= WILD_PIT_CHANCE) return null;
+  const pad = 4;
+  for (let tries = 0; tries < 4; tries++) {
+    const x = Math.round((i * WILD_CELL + pad + rnd() * (WILD_CELL - 2 * pad)) * 10) / 10;
+    const z = Math.round((j * WILD_CELL + pad + rnd() * (WILD_CELL - 2 * pad)) * 10) / 10;
+    if (wildPitOk(g, x, z)) return { id: `wild:${i},${j}`, x, z, wild: true };
+  }
+  return null;
+}
+
+/** Every wild pit within `radius` of (x, z). */
+export function wildPitsAround(x: number, z: number, radius: number, g: PitGround, cell: (i: number, j: number) => Pit | null = (i, j) => wildPitInCell(i, j, g)): Pit[] {
+  const out: Pit[] = [];
+  const i0 = Math.floor((x - radius) / WILD_CELL);
+  const i1 = Math.floor((x + radius) / WILD_CELL);
+  const j0 = Math.floor((z - radius) / WILD_CELL);
+  const j1 = Math.floor((z + radius) / WILD_CELL);
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+    // skip squares that are all inside the camp (most of the time near home)
+    const cx = (i + 0.5) * WILD_CELL;
+    const cz = (j + 0.5) * WILD_CELL;
+    if (Math.abs(cx) + WILD_CELL / 2 < CAMP_SQUARE + WILD_ZONE_MARGIN && Math.abs(cz) + WILD_CELL / 2 < CAMP_SQUARE + WILD_ZONE_MARGIN) continue;
+    const p = cell(i, j);
+    if (p && dist(x, z, p.x, p.z) <= radius) out.push(p);
+  }
+  return out;
+}
+
 // ── Treasure Map (collection) ───────────────────────────────────────────────
 
 export interface CollectionEntry extends TreasureInfo {
@@ -290,6 +652,9 @@ export const foundCount = (s: TreasureState) => TREASURE_IDS.filter((id) => s.fo
 
 // ── Badges ──────────────────────────────────────────────────────────────────
 
+/** Pits for the "Pit Pro" badge. */
+export const PIT_BADGE_COUNT = 25;
+
 export interface TreasureBadge {
   id: string;
   name: string;
@@ -304,6 +669,9 @@ export const TREASURE_BADGES: TreasureBadge[] = [
   { id: "stinky-sock", name: "Pee-yew!", emoji: "🧦", desc: "Dig up an old sock", test: (s) => s.socks >= 1 },
   { id: "royal-find", name: "Royal Find", emoji: "👑", desc: "Find the Old Crown", test: (s) => s.found.crown > 0 },
   { id: "treasure-master", name: "Treasure Master", emoji: "🗺️", desc: "Find every special treasure", test: (s) => foundCount(s) === TREASURES.length },
+  { id: "pit-first", name: "Muddy Paws", emoji: "🟤", desc: "Dig your first brown dirt pit", test: (s) => s.pitsDug >= 1 },
+  { id: "pit-25", name: "Pit Pro", emoji: "🐾", desc: `Dig ${PIT_BADGE_COUNT} dirt pits`, test: (s) => s.pitsDug >= PIT_BADGE_COUNT },
+  { id: "pit-jackpot", name: "Jackpot!", emoji: "💰", desc: "Find a jackpot in a dirt pit", test: (s) => s.jackpots >= 1 },
 ];
 
 /** Awards any treasure badges just earned and returns them. */
@@ -321,6 +689,9 @@ export interface TreasureSave {
   socks: number;
   found: Record<TreasureId, number>;
   badges: string[];
+  pitsDug: number;
+  pitCoins: number;
+  jackpots: number;
 }
 
 /** What to keep between games (today's spots are re-rolled from the day number). */
@@ -330,6 +701,9 @@ export const saveTreasure = (s: TreasureState): TreasureSave => ({
   socks: s.socks,
   found: { ...s.found },
   badges: [...s.badges],
+  pitsDug: s.pitsDug,
+  pitCoins: s.pitCoins,
+  jackpots: s.jackpots,
 });
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -342,6 +716,9 @@ export function loadTreasure(raw: unknown): TreasureState {
   s.digs = num(r.digs);
   s.coinsDug = num(r.coinsDug);
   s.socks = num(r.socks);
+  s.pitsDug = num(r.pitsDug);
+  s.pitCoins = num(r.pitCoins);
+  s.jackpots = num(r.jackpots);
   if (r.found && typeof r.found === "object") {
     for (const id of TREASURE_IDS) s.found[id] = num((r.found as Record<string, unknown>)[id]);
   }

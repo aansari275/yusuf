@@ -4,15 +4,29 @@
 
 import type { FeatureFactory } from "../features";
 import { lake } from "./lake";
+import { fishStall } from "./fishStall";
+import { farPlaces } from "./farPlaces";
 import { wilderness } from "./wilderness";
 import { treasure } from "./treasure";
 import { challenges } from "./challenges";
 import { kart } from "./kart";
+import { town } from "./town";
+import { cars } from "./cars";
+import { weather } from "./weather";
+import { campLife } from "./campLife";
+import { friends } from "./friends";
 
 export const FEATURES: FeatureFactory[] = [
   lake,
+  fishStall,
+  farPlaces, // before wilderness: its piers and bike bumps must win movement()
   wilderness,
   treasure,
   challenges,
   kart,
+  town,
+  cars,
+  weather,
+  campLife,
+  friends,
 ];

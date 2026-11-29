@@ -10,9 +10,9 @@
 import * as THREE from "three";
 import { disguise } from "../logic";
 import type { Badge } from "../logic";
-import { GEO, Scenery, animatePerson, bake, makePerson, mat } from "../models";
+import { GEO, PATH, PATH_EDGE, Scenery, addSpectator, animatePerson, bake, bakedMaterial, bevelBoxGeo, followShadow, makeKartDriver, makePerson, mat, storyBox, toonGradient } from "../models";
 import type { Person } from "../models";
-import { KART_ROAD, VALLEY_ROAD } from "../layout";
+import { KART_ROAD, VALLEY_ROAD, saveKey } from "../layout";
 import * as K from "../kartLogic";
 import type { Kart, KartSave, PaintId, Race, RaceResult } from "../kartLogic";
 import type { ControlMode, FeatureFactory, TalkChoice, TalkDialog, TalkRow, Target } from "../features";
@@ -80,7 +80,7 @@ const lane = (lat: number) => T.points.map((p) => K.poseAt(p.s, lat));
 
 function loadSave(): KartSave {
   try {
-    return K.parse(window.localStorage.getItem(K.KART_SAVE_KEY));
+    return K.parse(window.localStorage.getItem(saveKey("kart")));
   } catch {
     return K.newKartSave();
   }
@@ -88,7 +88,7 @@ function loadSave(): KartSave {
 
 function writeSave(s: KartSave) {
   try {
-    window.localStorage.setItem(K.KART_SAVE_KEY, JSON.stringify(s));
+    window.localStorage.setItem(saveKey("kart"), JSON.stringify(s));
   } catch {
     /* private mode: the kart just isn't remembered */
   }
@@ -99,7 +99,7 @@ function writeSave(s: KartSave) {
 interface KartModel {
   root: THREE.Group;
   body: THREE.Group; // leans in corners
-  paint: THREE.MeshStandardMaterial;
+  paint: THREE.MeshToonMaterial;
   steer: THREE.Object3D[]; // front wheel pivots (turn)
   spin: THREE.Object3D[]; // all four wheels (roll)
   exhaust: THREE.Vector3; // local position of the pipe end
@@ -137,8 +137,8 @@ export const kart: FeatureFactory = (ctx) => {
   let coins: THREE.InstancedMesh;
   let padMat: THREE.MeshBasicMaterial;
   let padTex: THREE.Texture;
-  let roadMat: THREE.MeshStandardMaterial;
-  let lineMat: THREE.MeshStandardMaterial;
+  let roadMat: THREE.MeshToonMaterial;
+  let lineMat: THREE.MeshToonMaterial;
   let lampMat: THREE.MeshStandardMaterial;
   const startLights: THREE.MeshStandardMaterial[] = [];
   const crowd: THREE.Mesh[] = [];
@@ -167,7 +167,9 @@ export const kart: FeatureFactory = (ctx) => {
   }
 
   // ── Kart model ──
-  let chassisMat: THREE.MeshStandardMaterial;
+  let chassisMat: THREE.MeshToonMaterial;
+  /** Kart body panels: chamfered blocks with darker edges (the storybook look), shared by every kart. */
+  let KBOX: THREE.BufferGeometry;
   let wheelGeo: THREE.BufferGeometry;
   let plateGeo: THREE.PlaneGeometry;
 
@@ -182,26 +184,26 @@ export const kart: FeatureFactory = (ctx) => {
   function kartParts(S: Scenery, px: number, pz: number, ry: number) {
     const r = (geo: THREE.BufferGeometry, c: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, rx = 0, rz = 0) =>
       S.rel(geo, c, px, pz, ry, x, y, z, sx, sy, sz, rx, rz);
-    r(GEO.box, 0x2b2d31, 0, 0.2, 0, 1.1, 0.1, 1.9); // floor tray
-    r(GEO.box, 0x9ca3af, 0, 0.24, 1.04, 1.45, 0.1, 0.1); // front bumper
-    r(GEO.box, 0x9ca3af, 0, 0.28, -1.02, 1.4, 0.1, 0.1); // rear bumper
-    r(GEO.box, 0x1f2937, 0, 0.33, -0.12, 0.6, 0.12, 0.52); // seat
-    r(GEO.box, 0x1f2937, 0, 0.58, -0.42, 0.6, 0.48, 0.12, -0.3); // seat back
-    r(GEO.box, 0x4b5563, 0, 0.46, -0.78, 0.56, 0.34, 0.38); // engine
-    r(GEO.box, 0x6b7280, 0.3, 0.5, -1.0, 0.1, 0.1, 0.34); // exhaust pipe
-    r(GEO.box, 0x111111, 0, 0.6, 0.46, 0.06, 0.06, 0.46, -0.9); // steering column
+    r(KBOX, 0x2b2d31, 0, 0.2, 0, 1.1, 0.1, 1.9); // floor tray
+    r(KBOX, 0x9ca3af, 0, 0.24, 1.04, 1.45, 0.1, 0.1); // front bumper
+    r(KBOX, 0x9ca3af, 0, 0.28, -1.02, 1.4, 0.1, 0.1); // rear bumper
+    r(KBOX, 0x1f2937, 0, 0.33, -0.12, 0.6, 0.12, 0.52); // seat
+    r(KBOX, 0x1f2937, 0, 0.58, -0.42, 0.6, 0.48, 0.12, -0.3); // seat back
+    r(KBOX, 0x4b5563, 0, 0.46, -0.78, 0.56, 0.34, 0.38); // engine
+    r(KBOX, 0x6b7280, 0.3, 0.5, -1.0, 0.1, 0.1, 0.34); // exhaust pipe
+    r(KBOX, 0x111111, 0, 0.6, 0.46, 0.06, 0.06, 0.46, -0.9); // steering column
     r(GEO.cyl, 0x111111, 0, 0.78, 0.3, 0.36, 0.04, 0.36, -0.9); // steering wheel
   }
 
   function paintParts(S: Scenery, px: number, pz: number, ry: number, white = 0xffffff) {
     const r = (geo: THREE.BufferGeometry, c: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, rx = 0, rz = 0) =>
       S.rel(geo, c, px, pz, ry, x, y, z, sx, sy, sz, rx, rz);
-    r(GEO.box, white, 0, 0.36, 0.62, 0.92, 0.22, 0.78, 0.14); // nose
-    r(GEO.box, white, 0, 0.32, 1.0, 1.3, 0.1, 0.24); // front wing
-    for (const sx of [-1, 1]) r(GEO.box, white, sx * 0.6, 0.33, -0.08, 0.22, 0.26, 0.9); // side pods
-    r(GEO.box, white, 0, 0.98, -0.98, 1.22, 0.06, 0.3); // rear wing
-    for (const sx of [-1, 1]) r(GEO.box, 0x2b2d31, sx * 0.45, 0.78, -0.98, 0.05, 0.36, 0.08); // wing posts
-    r(GEO.box, 0xffffff, 0, 0.48, 0.62, 0.18, 0.02, 0.8, 0.14); // racing stripe
+    r(KBOX, white, 0, 0.36, 0.62, 0.92, 0.22, 0.78, 0.14); // nose
+    r(KBOX, white, 0, 0.32, 1.0, 1.3, 0.1, 0.24); // front wing
+    for (const sx of [-1, 1]) r(KBOX, white, sx * 0.6, 0.33, -0.08, 0.22, 0.26, 0.9); // side pods
+    r(KBOX, white, 0, 0.98, -0.98, 1.22, 0.06, 0.3); // rear wing
+    for (const sx of [-1, 1]) r(KBOX, 0x2b2d31, sx * 0.45, 0.78, -0.98, 0.05, 0.36, 0.08); // wing posts
+    r(KBOX, 0xffffff, 0, 0.48, 0.62, 0.18, 0.02, 0.8, 0.14); // racing stripe
   }
 
   function makeKart(color: string, num: string, kit: { labelTex: (t: string, bg: string, fg: string, w?: number, h?: number) => THREE.CanvasTexture }): KartModel {
@@ -209,7 +211,7 @@ export const kart: FeatureFactory = (ctx) => {
     const body = new THREE.Group();
     root.add(body);
     const chassis = merged((S) => kartParts(S, 0, 0, 0), chassisMat);
-    const paint = ctx.keep(new THREE.MeshStandardMaterial({ vertexColors: true, color, roughness: 0.4, metalness: 0.15, flatShading: true }));
+    const paint = ctx.keep(new THREE.MeshToonMaterial({ vertexColors: true, color, gradientMap: toonGradient() }));
     const shell = merged((S) => paintParts(S, 0, 0, 0), paint);
     body.add(chassis, shell);
     // Number plate on the nose
@@ -230,27 +232,8 @@ export const kart: FeatureFactory = (ctx) => {
       if (front) steer.push(pivot);
       spin.push(w);
     }
-    root.traverse((o) => {
-      if (o instanceof THREE.Mesh) o.castShadow = true;
-    });
+    ctx.keep({ dispose: followShadow(root, 1.05) });
     return { root, body, paint, steer, spin, exhaust: new THREE.Vector3(0.3, 0.5, -1.2), driver: null };
-  }
-
-  /** A camper kid in a helmet, sitting in a kart (one merged mesh). */
-  function makeDriver(helmet: string, shirt: number, skin: number): THREE.Mesh {
-    const hc = new THREE.Color(helmet).getHex();
-    return merged((S) => {
-      S.add(GEO.box, shirt, 0, 0.62, -0.18, 0.46, 0.5, 0.3); // body
-      for (const sx of [-1, 1]) {
-        S.add(GEO.box, shirt, sx * 0.22, 0.7, 0.05, 0.12, 0.12, 0.42, 0, -0.5); // arms to the wheel
-        S.add(GEO.ball, skin, sx * 0.16, 0.76, 0.26, 0.1, 0.1, 0.1);
-        S.add(GEO.box, 0x264653, sx * 0.13, 0.38, 0.3, 0.15, 0.14, 0.6); // legs forward
-      }
-      S.add(GEO.ball, skin, 0, 1.02, -0.16, 0.3, 0.32, 0.3); // head
-      S.add(GEO.ball, hc, 0, 1.1, -0.18, 0.38, 0.34, 0.4); // helmet
-      S.add(GEO.box, 0x1f2937, 0, 1.04, 0.0, 0.28, 0.1, 0.06); // visor
-      S.add(GEO.box, 0xffffff, 0, 1.25, -0.18, 0.06, 0.06, 0.36); // helmet stripe
-    }, chassisMat);
   }
 
   // ── Coach Rita's dialogs ──
@@ -387,6 +370,7 @@ export const kart: FeatureFactory = (ctx) => {
     const mode: ControlMode = {
       id: "kart",
       monkeyPose: "sit",
+      hideButtons: ["sneak", "eat"],
       pausesHunger: true,
       pausesWatchers: true,
       untouchable: true,
@@ -749,7 +733,8 @@ export const kart: FeatureFactory = (ctx) => {
 
     build(kit) {
       const { S, scene, keep } = kit;
-      chassisMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, flatShading: true }));
+      chassisMat = keep(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient() }));
+      KBOX = keep(bevelBoxGeo(1, 1, 1, 0.12));
       plateGeo = keep(new THREE.PlaneGeometry(0.42, 0.3));
       {
         const WS = new Scenery();
@@ -761,18 +746,23 @@ export const kart: FeatureFactory = (ctx) => {
       }
 
       // ── The track surface ──
-      roadMat = keep(new THREE.MeshStandardMaterial({ color: 0x51565e, roughness: 0.95, emissive: 0x9aa4b5, emissiveIntensity: 0, side: THREE.DoubleSide }));
+      // Storybook asphalt (soft blue-grey, like the town's roads)
+      roadMat = keep(new THREE.MeshToonMaterial({ color: 0x7a828e, gradientMap: toonGradient(), emissive: 0x9aa4b5, emissiveIntensity: 0, side: THREE.DoubleSide }));
       const road = new THREE.Mesh(keep(strip(T.innerEdge, T.outerEdge, 0.035)), roadMat);
       road.receiveShadow = true;
       scene.add(road);
-      lineMat = keep(new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.6, emissive: 0xffffff, emissiveIntensity: 0, side: THREE.DoubleSide }));
+      lineMat = keep(new THREE.MeshToonMaterial({ color: 0xfaf6ec, gradientMap: toonGradient(), emissive: 0xffffff, emissiveIntensity: 0, side: THREE.DoubleSide }));
       for (const sgn of [-1, 1]) {
         const line = new THREE.Mesh(keep(strip(lane(sgn * (T.halfWidth - 0.35)), lane(sgn * (T.halfWidth - 0.15)), 0.04)), lineMat);
         scene.add(line);
       }
       // Run-off: a sandy strip just outside the road edges
-      const sandMat = keep(new THREE.MeshStandardMaterial({ color: 0xcdb27a, roughness: 1, side: THREE.DoubleSide }));
-      for (const sgn of [-1, 1]) scene.add(new THREE.Mesh(keep(strip(lane(sgn * T.halfWidth), lane(sgn * (T.halfWidth + 1.1)), 0.025)), sandMat));
+      const sandMat = keep(new THREE.MeshToonMaterial({ color: PATH, gradientMap: toonGradient(), side: THREE.DoubleSide }));
+      const sandEdge = keep(new THREE.MeshToonMaterial({ color: PATH_EDGE, gradientMap: toonGradient(), side: THREE.DoubleSide }));
+      for (const sgn of [-1, 1]) {
+        scene.add(new THREE.Mesh(keep(strip(lane(sgn * T.halfWidth), lane(sgn * (T.halfWidth + 1.1)), 0.025)), sandMat));
+        scene.add(new THREE.Mesh(keep(strip(lane(sgn * (T.halfWidth + 1.1)), lane(sgn * (T.halfWidth + 1.45)), 0.02)), sandEdge));
+      }
       // Pit lane: asphalt from the pit to the track
       S.add(GEO.box, 0x51565e, 95.2, 0.015, -2, 7.5, 0.03, 10);
       S.add(GEO.box, 0xf5f5f5, 91.6, 0.035, -2, 0.18, 0.01, 10);
@@ -807,7 +797,8 @@ export const kart: FeatureFactory = (ctx) => {
       }
 
       // Soft walls: tyre stacks on the outside, hay bales on the inside.
-      const tyre = keep(new THREE.CylinderGeometry(0.42, 0.42, 0.34, 8));
+      // (storybook shapes: round tyres with darker rims, hay bales with darker bevelled edges)
+      const tyre = keep(new THREE.CylinderGeometry(0.42, 0.42, 0.34, 14));
       const pitGap = (s: number) => s > T.length - 7 || s < 5; // the pit lane joins the main straight here
       for (const side of ["outer", "inner"] as const) {
         let acc = 99;
@@ -828,8 +819,8 @@ export const kart: FeatureFactory = (ctx) => {
             S.add(tyre, 0x1f1f1f, out.x, 0.17, out.z, 1, 1, 1);
             S.add(tyre, c, out.x, 0.51, out.z, 1, 1, 1);
           } else {
-            S.add(GEO.box, n % 3 === 0 ? 0xd9b44a : 0xe3c35c, out.x, 0.32, out.z, 1.35, 0.62, 0.72, p.heading + Math.PI / 2);
-            S.add(GEO.box, 0xb8923a, out.x, 0.32, out.z, 1.36, 0.06, 0.73, p.heading + Math.PI / 2);
+            storyBox(S, n % 3 === 0 ? 0xdcb84e : 0xe8c862, out.x, 0.32, out.z, 1.35, 0.62, 0.72, p.heading + Math.PI / 2, 0, 0, 0.09);
+            storyBox(S, 0xb8923a, out.x, 0.32, out.z, 1.37, 0.06, 0.74, p.heading + Math.PI / 2, 0, 0, 0.02);
           }
         }
       }
@@ -949,7 +940,10 @@ export const kart: FeatureFactory = (ctx) => {
         // Two rows of fans (each row is one merged mesh that bounces)
         const shirts = [0xe76f51, 0x2a9d8f, 0xf4a261, 0x7b5ea7, 0x3a86ff, 0xff5d8f, 0xffbe0b, 0x06d6a0];
         const skins = [0xf1c8a0, 0xd9a273, 0xa86d43, 0x6e4426, 0xf5d5b8];
-        const fanMat = chassisMat;
+        const hairs = [0x2b1d16, 0x7a4a26, 0xc9913f, 0x1c1a1d, 0xa8492a];
+        // Rounded cartoon fans (like the campers), facing the track (+x)
+        const fanMat = bakedMaterial();
+        const YAW = Math.PI / 2;
         for (let row = 0; row < 2; row++) {
           const depth = (G.hw * 2) / 3;
           const x = x1 - depth * (row + 0.5) - 0.1;
@@ -959,10 +953,8 @@ export const kart: FeatureFactory = (ctx) => {
               const z = G.z - G.hd + 1.2 + k * ((G.hd * 2 - 2.4) / 5) + (row ? 0.6 : 0);
               const shirt = shirts[(k * 3 + row * 5) % shirts.length];
               const skin = skins[(k + row * 2) % skins.length];
-              F.add(GEO.box, shirt, 0, 0.42, z, 0.3, 0.5, 0.42);
-              F.add(GEO.ball, skin, 0, 0.86, z, 0.32, 0.34, 0.32);
-              for (const sz of [-1, 1]) F.add(GEO.box, shirt, 0, 0.82, z + sz * 0.26, 0.1, 0.5, 0.1, 0, sz * 0.4);
-              if (k % 2) F.add(GEO.box, [0xe63946, 0x3a86ff, 0xffd23f][k % 3], 0.02, 1.25, z + 0.3, 0.02, 0.3, 0.45); // a little flag
+              const flag = [0xe63946, 0x3a86ff, 0xffd23f][k % 3];
+              addSpectator(F, 0, 0, z, YAW, shirt, skin, hairs[(k + row) % hairs.length], k % 2 ? flag : null);
             }
           }, fanMat);
           m.position.set(x, baseY, 0);
@@ -1097,7 +1089,8 @@ export const kart: FeatureFactory = (ctx) => {
       scene.add(playerKart.root);
       K.RIVALS.forEach((r, i) => {
         const m = makeKart(r.color, RIVAL_NUMBERS[i], kit);
-        const d = makeDriver(r.color, [0xffffff, 0x264653, 0xffd23f][i], [0xf1c8a0, 0xa86d43, 0xd9a273][i]);
+        const d = makeKartDriver(r.color, [0xffffff, 0x264653, 0xffd23f][i], [0xf1c8a0, 0xa86d43, 0xd9a273][i]);
+        keep(d.geometry);
         d.position.z = 0.1;
         m.body.add(d);
         m.driver = d;

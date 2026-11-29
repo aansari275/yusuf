@@ -9,7 +9,7 @@ import { GEO, animatePerson, bake, makePerson, mat } from "../models";
 import type { Person } from "../models";
 import { FISH, MAX_HUNGER, bagMax, disguise } from "../logic";
 import type { FishKind, ItemKind } from "../logic";
-import { DOCK, GIVER_POS, PATHS, POND, SAVE_PREFIX } from "../layout";
+import { DOCK, GIVER_POS, PATHS, POND, saveKey } from "../layout";
 import type { Alt, FeatureFactory, Target, TalkDialog, TalkRow } from "../features";
 import {
   FISHING_CONTEST, MEDALS, MEDAL_EMOJI, PASS_RADIUS, countdownLabel, finish, fishCaught, makeCampDash, makeLakeSwim,
@@ -23,7 +23,6 @@ type Kind = "fish" | "swim" | "dash";
 const SWIM_TOP = 2.6;
 const BOARD_REACH = 2.6;
 const PIP_REACH = 3;
-const SAVE_KEY = `${SAVE_PREFIX}:challenges`;
 
 // ── Where things are ────────────────────────────────────────────────────────
 
@@ -76,14 +75,14 @@ export const challenges: FeatureFactory = (ctx) => {
   // ── Bests (saved between games; private mode just doesn't save) ──
   let bests: ChallengeBests = newBests();
   try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(SAVE_KEY) : null;
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(saveKey("challenges")) : null;
     if (raw) bests = parseBests(JSON.parse(raw));
   } catch {
     bests = newBests();
   }
   const save = () => {
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(bests));
+      localStorage.setItem(saveKey("challenges"), JSON.stringify(bests));
     } catch {
       /* private mode */
     }
@@ -240,6 +239,8 @@ export const challenges: FeatureFactory = (ctx) => {
   function needsFor(k: Kind): string | null {
     const s = ctx.s;
     if (ctx.isChased()) return "🚨 Get away from the ranger first, then come back!";
+    // (never on top of something another feature is running: a ski run, a golf round, a kart race…)
+    if (ctx.activity && ctx.activity !== "challenge") return "Finish what you're doing first, then come back! 😊";
     if (k === "fish" && !s.rod) return "You need a fishing rod for the contest! Talk to me first and I'll give you one for free 🎣";
     if (k === "dash" && disguise(s) < 2) return "Pip is shy of monkeys! Wear a hat and shirt 👒👕";
     return null;
@@ -334,8 +335,11 @@ export const challenges: FeatureFactory = (ctx) => {
     ctx.activity = null;
     returnStash(a);
     hideCourse();
-    if (res.medal) sfx.fanfare(res.medal === "gold");
-    else sfx.soClose();
+    if (res.medal) {
+      // The music plays the medal tune (features/weather.ts listens for this); without music, a fanfare
+      ctx.emit?.({ type: "medal", id: a.def.id, medal: res.medal, by: "challenges" });
+      if (!ctx.settings.music || !ctx.emit) sfx.fanfare(res.medal === "gold");
+    } else sfx.soClose();
     if (res.coins || res.points) ctx.earn(res.coins, res.points);
     else ctx.badges();
     refreshBoards();
@@ -567,7 +571,7 @@ export const challenges: FeatureFactory = (ctx) => {
 
     reset() {
       active = null;
-      ctx.activity = null;
+      if (ctx.activity === "challenge") ctx.activity = null;
       hideCourse();
       refreshBoards();
     },

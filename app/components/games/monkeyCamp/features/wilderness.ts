@@ -2,30 +2,35 @@
 // The endless wilderness: rolling hills, mountains with snow, lakes, forests and secret landmarks all
 // around the camp, streamed in chunks around the monkey. Rules and shapes live in ../wildernessLogic.ts.
 //
-// Rendering (one shared material for everything, so each chunk is ONE draw call):
-//   • near chunks (64 m): Chebyshev distance ≤ 1 → 4 m grid + full scenery + shadows ("LOD0"),
-//     up to NEAR → 8 m grid + trees/bushes only ("LOD1");
+// Look: the storybook art kit (../models.ts). Terrain has smooth per-vertex normals and colours (soft
+// banded hills, never faceted) with the grass detail map; trees, bushes, rocks and landmarks are the
+// kit's builders drawn straight into the chunk batch; blob shadows are baked into the ground colours.
+//
+// Rendering (one shared material for everything, so each chunk is ONE draw call, and no shadow pass):
+//   • near chunks (64 m): Chebyshev distance ≤ 1 → 4 m grid + full scenery + ground cover + blob
+//     shadows ("LOD0"), up to NEAR → 8 m grid + simpler trees/bushes only ("LOD1");
 //   • one far mesh (32 m grid, square ±FAR) with a hole where the near chunks are, rebuilt a few rows
 //     per frame after the player has crossed into a new chunk; it sits 0.8 m low and every chunk has
 //     a skirt, so cracks never show.
 //   • at most one chunk is built per frame, except the 3×3 around the monkey right after a teleport.
-// Budget (measured in headless Chrome): phones 25 chunks + far mesh = 30–75k wild triangles (≈2k of them
-// far terrain), desktop 49 chunks + far = 55–125k (≈4.7k far). The wild adds about one draw call per visible
-// chunk; out in the wild a whole frame is ~20–90 draw calls including the shadow pass.
+// Out in the wild a frame is about one draw call per visible chunk plus the characters.
 
 import * as THREE from "three";
 import type { Alt, ControlMode, Feature, FeatureFactory, HudExtras, Target } from "../features";
 import type { Badge } from "../logic";
-import { HOME, KART_VALLEY, SAVE_PREFIX, VALLEY_ROAD } from "../layout";
-import { mat } from "../models";
+import { HOME, KART_VALLEY, TOWN, TOWN_ROAD, VALLEY_ROAD, saveKey } from "../layout";
+import { nearFarZone } from "../farZones";
+import {
+  ROCK, SHORE, WATER, WATER_DEEP, WATER_SHALLOW, flowerClump, grassTuft, storyFern, lilyPad, mat, mulberry32, reed, signPost, storyBirch, storyBox,
+  storyBush, storyDeadTree, storyPine, storyRock, storyShapes, storyTerrainMaterial, storyTree, storyWater,
+} from "../models";
+import type { ArtSink } from "../models";
 import * as W from "../wildernessLogic";
 import type { Landmark, ScatterItem, WildSave } from "../wildernessLogic";
 
-const SAVE_KEY = `${SAVE_PREFIX}:wild`;
 const FAR_STEP = 32;
 const FAR_SINK = 0.8;
 const SKIRT = 4;
-const GRASS_PERIOD = 400 / 60; // the camp's grass texture repeats every 6.67 m
 const BERRY_REACH = 2.6;
 
 // ── Colours ─────────────────────────────────────────────────────────────────
@@ -43,24 +48,6 @@ function col(h: number) {
   return c;
 }
 
-// ── Low-poly base shapes (non-indexed positions) ────────────────────────────
-
-function shape(g: THREE.BufferGeometry) {
-  const ni = g.index ? g.toNonIndexed() : g;
-  const p = (ni.getAttribute("position").array as Float32Array).slice();
-  g.dispose();
-  if (ni !== g) ni.dispose();
-  return p;
-}
-const SH = {
-  cyl: shape(new THREE.CylinderGeometry(0.5, 0.5, 1, 6)),
-  cone: shape(new THREE.ConeGeometry(0.5, 1, 7)),
-  ico: shape(new THREE.IcosahedronGeometry(0.5, 0)),
-  rock: shape(new THREE.DodecahedronGeometry(0.5, 0)),
-  box: shape(new THREE.BoxGeometry(1, 1, 1)),
-  oct: shape(new THREE.OctahedronGeometry(0.5, 0)),
-};
-
 // ── A reusable, growable triangle batch ─────────────────────────────────────
 
 const _m = new THREE.Matrix4();
@@ -69,7 +56,38 @@ const _e = new THREE.Euler();
 const _p = new THREE.Vector3();
 const _s = new THREE.Vector3();
 
-class Batch {
+/** A shape's positions / normals / shades as flat arrays (cached per geometry). */
+interface Flat {
+  p: Float32Array;
+  n: Float32Array;
+  s: Float32Array | null;
+}
+const flats = new WeakMap<THREE.BufferGeometry, Flat>();
+function flat(g: THREE.BufferGeometry): Flat {
+  let f = flats.get(g);
+  if (!f) {
+    const ni = g.index ? g.toNonIndexed() : g;
+    if (!ni.getAttribute("normal")) ni.computeVertexNormals();
+    const sh = ni.getAttribute("shade");
+    f = {
+      p: (ni.getAttribute("position").array as Float32Array).slice(),
+      n: (ni.getAttribute("normal").array as Float32Array).slice(),
+      s: sh ? (sh.array as Float32Array).slice() : null,
+    };
+    if (ni !== g) ni.dispose();
+    flats.set(g, f);
+  }
+  return f;
+}
+
+/** Ground colour (linear) at a point, for the soft baked blob shadows. */
+const _gc: [number, number, number] = [0, 0, 0];
+function groundLin(x: number, z: number, h: number) {
+  const c = W.groundColor(x, z, h, W.slopeAt(x + 0.01, z + 0.01), _gc);
+  return [lin(c[0]), lin(c[1]), lin(c[2])];
+}
+
+class Batch implements ArtSink {
   pos = new Float32Array(3 * 30000);
   nor = new Float32Array(3 * 30000);
   colr = new Float32Array(3 * 30000);
@@ -119,24 +137,86 @@ class Batch {
     this.n += 3;
   }
 
-  /** A base shape, scaled, turned (Y, then X/Z tilt) and moved, in one flat colour. */
-  shape(s: Float32Array, hexCol: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, rx = 0, rz = 0) {
-    const [r, g, b] = col(hexCol);
+  /** A triangle with its own vertex normals and colours (smooth terrain). */
+  triN(
+    ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number,
+    na: ArrayLike<number>, nb: ArrayLike<number>, nc: ArrayLike<number>, ca: ArrayLike<number>, cb: ArrayLike<number>, cc: ArrayLike<number>, d: number,
+  ) {
+    this.room(3);
+    const P = this.pos, N = this.nor, C = this.colr, D = this.det;
+    const o = this.n * 3;
+    P[o] = ax; P[o + 1] = ay; P[o + 2] = az;
+    P[o + 3] = bx; P[o + 4] = by; P[o + 5] = bz;
+    P[o + 6] = cx; P[o + 7] = cy; P[o + 8] = cz;
+    N[o] = na[0]; N[o + 1] = na[1]; N[o + 2] = na[2];
+    N[o + 3] = nb[0]; N[o + 4] = nb[1]; N[o + 5] = nb[2];
+    N[o + 6] = nc[0]; N[o + 7] = nc[1]; N[o + 8] = nc[2];
+    C[o] = ca[0]; C[o + 1] = ca[1]; C[o + 2] = ca[2];
+    C[o + 3] = cb[0]; C[o + 4] = cb[1]; C[o + 5] = cb[2];
+    C[o + 6] = cc[0]; C[o + 7] = cc[1]; C[o + 8] = cc[2];
+    D[this.n] = d; D[this.n + 1] = d; D[this.n + 2] = d;
+    this.n += 3;
+  }
+
+  /** ArtSink: a storybook shape (smooth normals and shade) scaled, turned (Y, then X/Z) and moved, in one colour. */
+  add(geo: THREE.BufferGeometry, color: THREE.ColorRepresentation, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, rx = 0, rz = 0) {
+    const f = flat(geo);
+    const [r, g, b] = col(typeof color === "number" ? color : new THREE.Color(color).getHex());
     _e.set(rx, ry, rz, "YXZ");
     _q.setFromEuler(_e);
     _m.compose(_p.set(x, y, z), _q, _s.set(sx, sy, sz));
     const e = _m.elements;
-    for (let k = 0; k < s.length; k += 9) {
-      const v = (i: number) => {
-        const px = s[k + i], py = s[k + i + 1], pz = s[k + i + 2];
-        return [
-          e[0] * px + e[4] * py + e[8] * pz + e[12],
-          e[1] * px + e[5] * py + e[9] * pz + e[13],
-          e[2] * px + e[6] * py + e[10] * pz + e[14],
-        ];
-      };
-      const A = v(0), B = v(3), Cc = v(6);
-      this.tri(A[0], A[1], A[2], B[0], B[1], B[2], Cc[0], Cc[1], Cc[2], r, g, b, 0);
+    const k = f.p.length / 3;
+    this.room(k);
+    const P = this.pos, N = this.nor, C = this.colr, D = this.det;
+    const isx = 1 / sx, isy = 1 / sy, isz = 1 / sz;
+    for (let i = 0; i < k; i++) {
+      const px = f.p[i * 3], py = f.p[i * 3 + 1], pz = f.p[i * 3 + 2];
+      const o = (this.n + i) * 3;
+      P[o] = e[0] * px + e[4] * py + e[8] * pz + e[12];
+      P[o + 1] = e[1] * px + e[5] * py + e[9] * pz + e[13];
+      P[o + 2] = e[2] * px + e[6] * py + e[10] * pz + e[14];
+      const nx = f.n[i * 3] * isx, ny = f.n[i * 3 + 1] * isy, nz = f.n[i * 3 + 2] * isz;
+      // inverse-transpose of rotate · scale: rotate (n / s)
+      const wx = e[0] * nx * isx + e[4] * ny * isy + e[8] * nz * isz;
+      const wy = e[1] * nx * isx + e[5] * ny * isy + e[9] * nz * isz;
+      const wz = e[2] * nx * isx + e[6] * ny * isy + e[10] * nz * isz;
+      const l = Math.hypot(wx, wy, wz) || 1;
+      N[o] = wx / l; N[o + 1] = wy / l; N[o + 2] = wz / l;
+      const sh = f.s ? f.s[i] : 1;
+      C[o] = r * sh; C[o + 1] = g * sh; C[o + 2] = b * sh;
+      D[this.n + i] = 0;
+    }
+    this.n += k;
+  }
+
+  /** ArtSink: a soft round shadow baked into the ground colours (darker middle fading to the ground at the rim). */
+  /** Far chunks skip the blob shadows (too small to see). */
+  blobsOn = true;
+
+  blob(x: number, _y: number, z: number, r: number) {
+    if (!this.blobsOn) return;
+    const seg = 8;
+    const h0 = W.height(x, z) + 0.06;
+    const gc = groundLin(x, z, h0);
+    const d = W.detailAt(x, z);
+    const up = [0, 1, 0];
+    const mid = [gc[0] * 0.66, gc[1] * 0.68, gc[2] * 0.7];
+    const ring = [gc[0] * 0.8, gc[1] * 0.82, gc[2] * 0.83];
+    const pts: number[][] = [];
+    const outer: number[][] = [];
+    for (let k = 0; k < seg; k++) {
+      const a = (k / seg) * Math.PI * 2;
+      const ix = x + Math.cos(a) * r * 0.55, iz = z + Math.sin(a) * r * 0.55;
+      const ox = x + Math.cos(a) * r, oz = z + Math.sin(a) * r;
+      pts.push([ix, W.height(ix, iz) + 0.06, iz]);
+      outer.push([ox, W.height(ox, oz) + 0.04, oz]);
+    }
+    for (let k = 0; k < seg; k++) {
+      const a = pts[k], b = pts[(k + 1) % seg], A = outer[k], Bo = outer[(k + 1) % seg];
+      this.triN(x, h0, z, b[0], b[1], b[2], a[0], a[1], a[2], up, up, up, mid, ring, ring, d);
+      this.triN(a[0], a[1], a[2], b[0], b[1], b[2], Bo[0], Bo[1], Bo[2], up, up, up, ring, ring, gc, d);
+      this.triN(a[0], a[1], a[2], Bo[0], Bo[1], Bo[2], A[0], A[1], A[2], up, up, up, ring, gc, gc, d);
     }
   }
 
@@ -162,123 +242,161 @@ class Batch {
   }
 }
 
-// ── The camp's grass texture (same recipe as the engine's), used as a detail map everywhere ──
+// ── Storybook scatter (the art kit's builders, drawn straight into the chunk batch) ──
 
-function grassTexture() {
-  const c = document.createElement("canvas");
-  c.width = c.height = 256;
-  const g = c.getContext("2d")!;
-  g.fillStyle = "#6fae4f";
-  g.fillRect(0, 0, 256, 256);
-  for (let k = 0; k < 7000; k++) {
-    const v = Math.random();
-    g.fillStyle = v < 0.5 ? "rgba(70,130,50,0.5)" : v < 0.85 ? "rgba(140,190,90,0.45)" : "rgba(180,160,90,0.35)";
-    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2 + Math.random() * 4);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 8;
-  return t;
-}
-
-/**
- * Vertex-coloured, flat-shaded standard material. Terrain triangles (detail > 0) are multiplied by the
- * camp grass texture divided by the grass base colour: on the camp's own grass colour that gives exactly
- * the old textured ground, elsewhere it is a subtle speckle. Scenery (detail 0) is plain vertex colour,
- * like the camp's batched scenery.
- */
-function terrainMaterial(tex: THREE.Texture) {
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
-  const base = col(0x6fae4f);
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.grassMap = { value: tex };
-    sh.uniforms.grassInv = { value: new THREE.Vector3(1 / base[0], 1 / base[1], 1 / base[2]) };
-    sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute float detail;\nvarying float vDetail;\nvarying vec2 vGrassUv;")
-      .replace("#include <uv_vertex>", `#include <uv_vertex>\nvDetail = detail;\nvGrassUv = position.xz * ${(1 / GRASS_PERIOD).toFixed(6)};`);
-    sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform sampler2D grassMap;\nuniform vec3 grassInv;\nvarying float vDetail;\nvarying vec2 vGrassUv;")
-      .replace(
-        "#include <color_fragment>",
-        "#include <color_fragment>\ndiffuseColor.rgb *= mix(vec3(1.0), texture2D(grassMap, vGrassUv).rgb * grassInv, vDetail);",
-      )
-      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(0.85, 1.0, vDetail);");
-  };
-  m.customProgramCacheKey = () => "mc-wild-terrain";
-  return m;
-}
-
-// ── Scenery builders (match the camp's trees, with fewer sides) ─────────────
-
-const PINE = [0x2f6b3a, 0x2a5e34, 0x37784a];
-const ROUND = [0x4c9a3a, 0x5aa845, 0x3f8a36];
-const AUTUMN = [0xe07a2f, 0xd9a03a, 0xc8502c, 0xe8c547];
-const GREY = [0x8a8a86, 0x9c9a92, 0x7a7a74];
-const FLOWER = [0xff5d8f, 0xffd23f, 0xffffff, 0xb28dff, 0xff8c42];
 const pick = <T,>(a: T[], v: number) => a[Math.min(a.length - 1, Math.floor(v * a.length))];
+const rngOf = (it: { v: number; rot: number }) => mulberry32(((it.v * 4294967296) ^ Math.floor(it.rot * 1e6)) | 0);
+/** Snowy-mountain conifer greens (a little bluer). */
+const SNOW_PINE = [0x2b6b55, 0x3a8065, 0x4c9876];
 
-function addItem(B: Batch, it: ScatterItem, lod: 0 | 1, picked: boolean) {
-  const { x, z, size: h, v, rot } = it;
-  const y = it.y - 0.15;
+function addItem(B: Batch, it: ScatterItem, chunkLod: 0 | 1, picked: boolean) {
+  const { x, z, size: h, v } = it;
+  // near chunks: the art kit's "near wild" detail; far chunks: its far detail
+  const lod = chunkLod === 0 ? 1 : 2;
+  const y = it.y - 0.1;
+  const r = rngOf(it);
   switch (it.kind) {
     case "pine":
-    case "snowpine": {
-      const green = it.kind === "snowpine" ? 0x2a5a3c : pick(PINE, v);
-      B.shape(SH.cyl, 0x5b3a22, x, y + h * 0.15, z, h * 0.09, h * 0.3, h * 0.09, rot);
-      for (let k = 0; k < 3; k++) {
-        const w = h * (0.55 - k * 0.13);
-        B.shape(SH.cone, green, x, y + h * (0.38 + k * 0.2), z, w, h * 0.38, w, rot + k);
-      }
-      if (it.kind === "snowpine") B.shape(SH.cone, 0xf3f6fb, x, y + h * 0.84, z, h * 0.18, h * 0.16, h * 0.18, rot);
+      storyPine(B, x, z, h, r, y, { lod });
       break;
-    }
+    case "snowpine":
+      storyPine(B, x, z, h, r, y, { lod, snow: true, greens: SNOW_PINE });
+      break;
     case "round":
-    case "autumn": {
-      const c = it.kind === "autumn" ? pick(AUTUMN, v) : pick(ROUND, v);
-      B.shape(SH.cyl, 0x6b4428, x, y + h * 0.25, z, h * 0.1, h * 0.5, h * 0.1, rot);
-      B.shape(SH.ico, c, x, y + h * 0.65, z, h * 0.7, h * 0.6, h * 0.7, rot);
-      if (lod === 0) B.shape(SH.ico, c, x + h * 0.2, y + h * 0.8, z + h * 0.1, h * 0.45, h * 0.4, h * 0.45, rot + 1);
+      if (v < 0.25) storyBirch(B, x, z, h * 1.05, r, y, { lod });
+      else storyTree(B, x, z, h, r, y, { lod });
       break;
-    }
+    case "autumn":
+      if (v < 0.2) storyBirch(B, x, z, h * 1.05, r, y, { lod, autumn: true });
+      else storyTree(B, x, z, h, r, y, { lod, autumn: true });
+      break;
     case "dead":
-      B.shape(SH.cyl, 0x7d6a58, x, y + h * 0.45, z, 0.28, h * 0.9, 0.28, rot);
-      B.shape(SH.cyl, 0x7d6a58, x + 0.4, y + h * 0.7, z, 0.14, h * 0.4, 0.14, rot, 0, -0.7);
-      B.shape(SH.cyl, 0x7d6a58, x - 0.3, y + h * 0.55, z + 0.2, 0.12, h * 0.3, 0.12, rot, 0.4, 0.8);
+      storyDeadTree(B, x, z, h, r, y);
       break;
     case "bush":
-    case "berry": {
-      const green = it.kind === "berry" ? 0x3c8a3e : pick(ROUND, v);
-      const r = h;
-      const n = lod === 0 ? 3 : 1;
-      for (let k = 0; k < n; k++) {
-        const a = (k / 3) * Math.PI * 2 + rot;
-        B.shape(SH.ico, green, x + Math.cos(a) * r * 0.4, y + r * 0.6, z + Math.sin(a) * r * 0.4, r * 1.1, r * 0.95, r * 1.1, a);
-      }
-      B.shape(SH.ico, green, x, y + r * 0.9, z, r * 1.2, r, r * 1.2, rot);
-      if (it.kind === "berry" && !picked && lod === 0) {
-        for (let k = 0; k < 7; k++) {
-          const a = rot + k * 0.9;
-          B.shape(SH.oct, 0x3a3aa8, x + Math.cos(a) * r * 0.62, y + r * (0.55 + (k % 3) * 0.25), z + Math.sin(a) * r * 0.62, 0.2, 0.2, 0.2);
-        }
-      }
+      storyBush(B, x, z, h * 0.8, r, lod === 1 && v < 0.3, y, { lod });
       break;
-    }
+    case "berry":
+      // Blueberries you can pick (they go when picked)
+      storyBush(B, x, z, h * 0.85, r, picked || lod === 2 ? false : 0x3d4fc4, y, { lod });
+      break;
     case "rock":
-      if (lod === 0) B.shape(SH.rock, pick(GREY, v), x, y + h * 0.3, z, h * 1.2, h * 0.8, h, rot, v, 0.3);
+      if (lod === 1) storyRock(B, x, z, h * 0.8, r, y);
       break;
     case "boulder":
-      B.shape(SH.rock, pick(GREY, v), x, y + h * 0.35, z, h * 1.25, h * 0.9, h, rot, v * 0.5, 0.2);
-      if (lod === 0) B.shape(SH.rock, pick(GREY, 1 - v), x + h * 0.8, y + h * 0.15, z + h * 0.3, h * 0.5, h * 0.4, h * 0.5, rot + 2);
+      storyRock(B, x, z, h, r, y);
+      if (lod === 1) storyRock(B, x + h * 0.85, z + h * 0.3, h * 0.42, r, y);
       break;
     case "flowers":
-      if (lod === 0) {
+      if (lod === 1) {
         for (let k = 0; k < 3; k++) {
-          const a = rot + k * 2.1;
-          B.shape(SH.oct, pick(FLOWER, (v + k * 0.37) % 1), x + Math.cos(a) * 0.6, y + 0.27, z + Math.sin(a) * 0.6, 0.26, 0.16, 0.26);
+          const a = it.rot + k * 2.1;
+          flowerClump(B, x + Math.cos(a) * 0.6, z + Math.sin(a) * 0.6, r, y + 0.08, pick(FLOWER, (v + k * 0.37) % 1));
         }
       }
       break;
+  }
+}
+const FLOWER = [0xffffff, 0xffd84a, 0xff8fb8, 0xb69cff, 0xff9d5c];
+
+/** The water is drawn a little above its real level, so its round edge (not the terrain grid) makes the shore. */
+const WATER_LIFT = 0.18;
+
+/**
+ * The real shoreline of a wild lake, one radius per direction: where the bank rises out of the (drawn) water.
+ * Following it (instead of a perfect circle) keeps the terrain grid from cutting straight lines into the water.
+ */
+function shoreline(L: { x: number; z: number; r: number; level: number }, seg: number) {
+  const top = L.level + WATER_LIFT;
+  const out: number[] = [];
+  for (let k = 0; k < seg; k++) {
+    const a = (k / seg) * Math.PI * 2;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    let lo = 0;
+    let hi = L.r + 2;
+    for (let i = 0; i < 9; i++) {
+      const m = (lo + hi) / 2;
+      if (W.height(L.x + c * m, L.z + s * m) < top - 0.03) lo = m;
+      else hi = m;
+    }
+    out.push(Math.max(1, lo));
+  }
+  return out;
+}
+
+/** A wild lake's water following its shoreline: pale shallow rim, turquoise, a darker deep middle and a sandy bank. */
+function lakeWater(B: Batch, L: { x: number; z: number; r: number; level: number }, seg: number) {
+  const R = shoreline(L, seg);
+  const top = L.level + WATER_LIFT;
+  const up = [0, 1, 0];
+  const C = (h: number) => {
+    const [r, g, b] = col(h);
+    return [r, g, b];
+  };
+  const water = C(WATER), shallow = C(WATER_SHALLOW), deep = C(WATER_DEEP), shore = C(SHORE);
+  const at = (k: number, f: number, y: number) => {
+    const a = (k / seg) * Math.PI * 2;
+    const rr = R[k % seg] * f;
+    return [L.x + Math.cos(a) * rr, y, L.z + Math.sin(a) * rr];
+  };
+  const ring = (f0: number, f1: number, y: number, c: number[], drapeOut = false, add = 0) => {
+    for (let k = 0; k < seg; k++) {
+      const a0 = at(k, f0, y), a1 = at(k + 1, f0, y);
+      const b0 = at(k, f1, y), b1 = at(k + 1, f1, y);
+      if (add) {
+        for (const [p, kk] of [[b0, k], [b1, k + 1]] as [number[], number][]) {
+          const a = (kk / seg) * Math.PI * 2;
+          const rr = R[kk % seg] + add * (1 + 0.08 * Math.sin(a * 5 + L.x));
+          p[0] = L.x + Math.cos(a) * rr;
+          p[2] = L.z + Math.sin(a) * rr;
+        }
+      }
+      if (drapeOut) {
+        b0[1] = Math.max(W.height(b0[0], b0[2]) + 0.05, y);
+        b1[1] = Math.max(W.height(b1[0], b1[2]) + 0.05, y);
+      }
+      B.triN(a0[0], a0[1], a0[2], a1[0], a1[1], a1[2], b1[0], b1[1], b1[2], up, up, up, c, c, c, 0);
+      B.triN(a0[0], a0[1], a0[2], b1[0], b1[1], b1[2], b0[0], b0[1], b0[2], up, up, up, c, c, c, 0);
+    }
+  };
+  // water (a fan), its pale shallow rim and a darker deep middle
+  for (let k = 0; k < seg; k++) {
+    const a = at(k, 1, top), b = at(k + 1, 1, top);
+    B.triN(L.x, top, L.z, b[0], b[1], b[2], a[0], a[1], a[2], up, up, up, water, water, water, 0);
+  }
+  ring(0.84, 1, top + 0.004, shallow);
+  for (let k = 0; k < seg; k++) {
+    const a = at(k, 0.5, top + 0.007), b = at(k + 1, 0.5, top + 0.007);
+    B.triN(L.x, top + 0.007, L.z, b[0], b[1], b[2], a[0], a[1], a[2], up, up, up, deep, deep, deep, 0);
+  }
+  // a sandy bank, over the water's very edge and draped up the shore
+  ring(0.97, 1, top + 0.012, shore, true, 1.4);
+  return R;
+}
+
+/** A wild lake: storybook water (pale rim, turquoise, deeper middle), a sandy shore, ripple dashes, lily pads and reeds. */
+function addLake(B: Batch, L: { x: number; z: number; r: number; level: number }, lod: 0 | 1) {
+  const seg = lod ? 24 : 40;
+  const R = lakeWater(B, L, seg);
+  if (lod) return;
+  const edge = (a: number) => R[Math.round(((a % (Math.PI * 2)) + Math.PI * 2) / (Math.PI * 2) * seg) % seg];
+  const r = mulberry32(Math.floor(L.x * 131 + L.z * 7));
+  for (let k = 0; k < Math.round(L.r * 0.5); k++) {
+    const a = r() * Math.PI * 2;
+    const d = edge(a) * (0.25 + r() * 0.5);
+    storyBox(B, 0xf4fbff, L.x + Math.cos(a) * d, L.level + WATER_LIFT + 0.02, L.z + Math.sin(a) * d, 0.7 + r() * 0.5, 0.02, 0.09, r() * 0.6 - 0.3, 0, 0, 0.005);
+  }
+  for (let k = 0; k < Math.round(L.r * 0.5); k++) {
+    const a = r() * Math.PI * 2;
+    const d = edge(a) * (0.5 + r() * 0.3);
+    lilyPad(B, L.x + Math.cos(a) * d, L.z + Math.sin(a) * d, 0.8 + r() * 0.5, r() * 6, k % 3 === 0, L.level + WATER_LIFT + 0.015);
+  }
+  for (let k = 0; k < 4; k++) {
+    const a = r() * Math.PI * 2;
+    const cx = L.x + Math.cos(a) * (edge(a) - 0.3);
+    const cz = L.z + Math.sin(a) * (edge(a) - 0.3);
+    for (let j = 0; j < 5; j++) reed(B, cx + (r() - 0.5) * 0.9, cz + (r() - 0.5) * 0.9, 0.9 + r() * 0.7, r, L.level - 0.1);
   }
 }
 
@@ -297,19 +415,22 @@ function landmarkColliders(lm: Landmark): { x: number; z: number; r: number }[] 
 function addLandmark(B: Batch, lm: Landmark) {
   const { x, z } = lm;
   const y = lm.y;
+  const SS = storyShapes;
   switch (lm.kind) {
     case "tree": {
-      B.shape(SH.cyl, 0x5e3b22, x, y + 5, z, 3.2, 10, 3.2, 0.3);
+      // The giant tree: a thick trunk with roots and a huge scalloped crown
+      B.add(SS.trunk(9), 0x7a4b2a, x, y + 5, z, 3.4, 10.5, 3.4, 0.3);
       for (let k = 0; k < 5; k++) {
         const a = k * 1.26;
-        B.shape(SH.box, 0x5e3b22, x + Math.cos(a) * 1.9, y + 0.3, z + Math.sin(a) * 1.9, 2.6, 0.7, 0.8, -a);
+        B.add(SS.trunk(6), 0x6a4126, x + Math.cos(a) * 1.9, y + 0.35, z + Math.sin(a) * 1.9, 0.9, 2.8, 0.9, -a, 0, Math.PI / 2 - 0.25);
       }
-      B.shape(SH.cyl, 0x5e3b22, x + 2, y + 10.5, z, 1.1, 5, 1.1, 0, 0, -0.8);
-      B.shape(SH.cyl, 0x5e3b22, x - 1.6, y + 11, z + 1, 1, 5, 1, 0.5, 0.5, 0.7);
-      B.shape(SH.ico, 0x3f8a36, x, y + 15.5, z, 15, 9, 15, 0.2);
-      B.shape(SH.ico, 0x4c9a3a, x + 5, y + 13.5, z + 2, 9, 7, 9, 1);
-      B.shape(SH.ico, 0x5aa845, x - 4.5, y + 14, z - 3, 9, 7, 9, 2);
-      B.shape(SH.ico, 0x4c9a3a, x - 1, y + 19.5, z + 1, 8, 5, 8, 3);
+      B.add(SS.trunk(6), 0x7a4b2a, x + 2, y + 10.5, z, 1.1, 5, 1.1, 0, 0, -0.8);
+      B.add(SS.trunk(6), 0x7a4b2a, x - 1.6, y + 11, z + 1, 1, 5, 1, 0.5, 0.5, 0.7);
+      B.add(SS.puff(), 0x4c9f40, x, y + 15.5, z, 17, 10, 17, 0.2);
+      B.add(SS.puff(), 0x5bb349, x + 5, y + 14, z + 2, 10, 8, 10, 1);
+      B.add(SS.puff(), 0x6dc253, x - 4.5, y + 14.5, z - 3, 10, 8, 10, 2);
+      B.add(SS.puff(), 0x6dc253, x - 1, y + 20, z + 1, 9, 6, 9, 3);
+      B.blob(x, y, z, 8);
       break;
     }
     case "stones":
@@ -318,36 +439,39 @@ function addLandmark(B: Batch, lm: Landmark) {
         const sx = x + Math.cos(a) * 6;
         const sz = z + Math.sin(a) * 6;
         const tall = 2.6 + ((k * 37) % 10) / 10;
-        B.shape(SH.box, k % 2 ? 0x9c9a92 : 0x8a8a86, sx, y + tall / 2 - 0.2, sz, 1.3, tall, 0.8, -a + Math.PI / 2, 0.05 * (k % 3), 0.04);
+        storyBox(B, k % 2 ? ROCK[0] : ROCK[1], sx, y + tall / 2 - 0.2, sz, 1.3, tall, 0.8, -a + Math.PI / 2, 0.05 * (k % 3), 0.04, 0.16);
+        B.blob(sx, y, sz, 1.1);
       }
-      B.shape(SH.box, 0x9c9a92, x, y + 0.25, z, 2.4, 0.5, 1.6, 0.4);
+      storyBox(B, ROCK[2], x, y + 0.25, z, 2.4, 0.5, 1.6, 0.4, 0, 0, 0.12);
       break;
     case "falls": {
-      B.shape(SH.rock, 0x7a7a74, x, y + 3.5, z - 1, 8, 10, 7, 0.4);
-      B.shape(SH.rock, 0x8a8a86, x + 3, y + 1.5, z - 0.5, 4, 4, 4, 1.2);
-      B.shape(SH.box, 0x9fdcff, x, y + 4.2, z + 2.55, 1.6, 7.6, 0.25, 0);
-      B.shape(SH.box, 0xd8f3ff, x, y + 4.2, z + 2.7, 0.7, 7.6, 0.1, 0);
-      B.disc(x, y + 0.06, z + 4.5, 3.6, 14, 0x3d8fd1);
-      for (let k = 0; k < 5; k++) B.shape(SH.ico, 0xffffff, x - 0.8 + k * 0.4, y + 0.25, z + 3, 0.7, 0.5, 0.7, k);
+      B.add(SS.rock(0), 0x9a9b95, x, y + 3.2, z - 1, 9, 11, 8, 0.4);
+      B.add(SS.rock(1), 0xa9aaa3, x + 3, y + 1.2, z - 0.5, 4.4, 4, 4.4, 1.2);
+      storyBox(B, 0x8fe0f0, x, y + 4.2, z + 2.55, 1.6, 7.6, 0.25, 0, 0, 0, 0.08);
+      storyBox(B, 0xe6fbff, x, y + 4.2, z + 2.7, 0.6, 7.6, 0.1, 0, 0, 0, 0.04);
+      storyWater(B, x, z + 4.5, 3.6, y + 0.06, 3);
+      for (let k = 0; k < 5; k++) B.add(SS.puff(1), 0xffffff, x - 0.8 + k * 0.4, y + 0.25, z + 3, 0.8, 0.5, 0.8, k);
       break;
     }
     case "sign":
-      B.shape(SH.cyl, 0x5a3a20, x, y + 1.1, z, 0.22, 2.4, 0.22);
-      B.shape(SH.box, 0x5a3a20, x, y + 2.55, z + 0.02, 3.2, 0.9, 0.06);
+      signPost(B, x, z, 0, y, 2.2);
+      storyBox(B, 0x7a4a26, x, y + 2.55, z + 0.02, 3.2, 0.9, 0.06, 0, 0, 0, 0.03);
       break;
     case "mushroom":
-      B.shape(SH.cyl, 0xf3eadb, x, y + 1.6, z, 1.6, 3.2, 1.6);
-      B.shape(SH.ico, 0xd8343a, x, y + 3.6, z, 6, 2.6, 6, 0.3);
+      B.add(SS.cyl(12), 0xf3eadb, x, y + 1.6, z, 1.6, 3.2, 1.6);
+      B.add(SS.puff(), 0xe0393e, x, y + 3.5, z, 6.4, 3.2, 6.4, 0.3);
       for (let k = 0; k < 7; k++) {
         const a = k * 0.9;
         const rr = k === 0 ? 0 : 2;
-        B.shape(SH.oct, 0xffffff, x + Math.cos(a) * rr, y + 4.75 - (rr ? 0.35 : 0), z + Math.sin(a) * rr, 0.7, 0.3, 0.7);
+        B.add(SS.puff(1), 0xffffff, x + Math.cos(a) * rr, y + 4.9 - (rr ? 0.45 : 0), z + Math.sin(a) * rr, 0.9, 0.3, 0.9);
       }
+      B.blob(x, y, z, 3.2);
       break;
     case "cairn":
-      for (let k = 0; k < 5; k++) B.shape(SH.rock, pick(GREY, k / 5), x, y + 0.5 + k * 0.85, z, 2.8 - k * 0.45, 1.1, 2.6 - k * 0.42, k);
-      B.shape(SH.cyl, 0x5a3a20, x, y + 5.2, z, 0.1, 2.2, 0.1);
-      B.shape(SH.box, 0xe63946, x + 0.45, y + 5.9, z, 0.8, 0.5, 0.04);
+      for (let k = 0; k < 5; k++) B.add(SS.rock(k), pick(ROCK, k / 5), x, y + 0.4 + k * 0.85, z, 2.8 - k * 0.45, 1.2, 2.6 - k * 0.42, k);
+      B.add(SS.cyl(6), 0x5a3a20, x, y + 5.2, z, 0.1, 2.2, 0.1);
+      storyBox(B, 0xe63946, x + 0.45, y + 5.9, z, 0.8, 0.5, 0.04, 0, 0, 0, 0.01);
+      B.blob(x, y, z, 2);
       break;
   }
 }
@@ -386,7 +510,7 @@ export const wilderness: FeatureFactory = (ctx) => {
   // ── Save ──
   let save: WildSave = W.newWildSave();
   try {
-    save = W.parseWild(localStorage.getItem(SAVE_KEY));
+    save = W.parseWild(localStorage.getItem(saveKey("wild")));
   } catch {
     /* private mode: progress lives for this visit only */
   }
@@ -395,7 +519,7 @@ export const wilderness: FeatureFactory = (ctx) => {
   const persist = () => {
     saveDirty = false;
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+      localStorage.setItem(saveKey("wild"), JSON.stringify(save));
     } catch {
       /* ignore */
     }
@@ -418,7 +542,7 @@ export const wilderness: FeatureFactory = (ctx) => {
   const B = new Batch();
   const picked = new Set<string>();
 
-  let material: THREE.MeshStandardMaterial;
+  let material: THREE.MeshToonMaterial;
   let signMat: THREE.MeshStandardMaterial;
   let signGeo: THREE.PlaneGeometry;
   let root: THREE.Group;
@@ -426,39 +550,71 @@ export const wilderness: FeatureFactory = (ctx) => {
   // ── Chunk building ──
   const tmpCol: [number, number, number] = [0, 0, 0];
 
+  /** How strongly the grass marks show at a vertex (none on rock and snow). */
+  function detailHere(x: number, z: number, h: number, slope: number) {
+    const sl = W.snowLine(x, z);
+    const rocky = Math.max(W.smooth(0.7, 0.95, slope), W.smooth(sl - 14, sl - 8, h));
+    const snow = W.smooth(sl - 1.5, sl + 1.5, h);
+    return W.detailAt(x, z) * (1 - 0.6 * rocky) * (1 - snow);
+  }
+
+  /** Smooth normal of a height grid (heights H with a one-vertex margin all round, side N + 2). */
+  function gridNormal(H: Float32Array, M: number, a: number, b: number, step: number, out: number[]) {
+    const k = (b + 1) * M + (a + 1);
+    const dx = (H[k + 1] - H[k - 1]) / (2 * step);
+    const dz = (H[k + M] - H[k - M]) / (2 * step);
+    const l = Math.hypot(dx, 1, dz);
+    out[0] = -dx / l;
+    out[1] = 1 / l;
+    out[2] = -dz / l;
+    return out;
+  }
+
+  const UP = [0, 1, 0];
   function terrainInto(cx: number, cz: number, lod: 0 | 1) {
     const step = lod === 0 ? W.CELL : W.CELL * 2;
     const n = W.CHUNK / step;
     const N = n + 1;
+    const M = N + 2;
     const i0 = cx * n;
     const j0 = cz * n;
+    // heights with a margin (for smooth normals across chunk edges)
+    const HM = new Float32Array(M * M);
+    for (let b = -1; b <= N; b++) for (let a = -1; a <= N; a++) HM[(b + 1) * M + (a + 1)] = W.gridHeight(i0 + a, j0 + b, step);
     const H = new Float32Array(N * N);
-    const R = new Float32Array(N * N);
-    const G = new Float32Array(N * N);
-    const Bl = new Float32Array(N * N);
+    const CL = new Float32Array(N * N * 3);
+    const NR = new Float32Array(N * N * 3);
     const D = new Float32Array(N * N);
+    const nn = [0, 0, 0];
     let flat = true;
     for (let b = 0; b < N; b++) for (let a = 0; a < N; a++) {
       const k = b * N + a;
       const x = (i0 + a) * step;
       const z = (j0 + b) * step;
-      const h = W.gridHeight(i0 + a, j0 + b, step);
+      const h = HM[(b + 1) * M + (a + 1)];
       H[k] = h;
-      const c = W.groundColor(x, z, h, W.slopeAt(x + 0.01, z + 0.01), tmpCol);
-      R[k] = lin(c[0]);
-      G[k] = lin(c[1]);
-      Bl[k] = lin(c[2]);
-      D[k] = W.detailAt(x, z);
+      const sl = W.slopeAt(x + 0.01, z + 0.01);
+      const c = W.groundColor(x, z, h, sl, tmpCol);
+      CL[k * 3] = lin(c[0]);
+      CL[k * 3 + 1] = lin(c[1]);
+      CL[k * 3 + 2] = lin(c[2]);
+      gridNormal(HM, M, a, b, step, nn);
+      NR.set(nn, k * 3);
+      D[k] = detailHere(x, z, h, sl);
       if (h !== 0 || D[k] !== 1 || c[0] !== W.GRASS[0] || c[1] !== W.GRASS[1] || c[2] !== W.GRASS[2]) flat = false;
     }
+    for (let k = 0; k < HM.length && flat; k++) if (HM[k] !== 0) flat = false;
     const x0 = cx * W.CHUNK;
     const z0 = cz * W.CHUNK;
+    const cAt = (k: number) => CL.subarray(k * 3, k * 3 + 3);
+    const nAt = (k: number) => NR.subarray(k * 3, k * 3 + 3);
     if (flat) {
-      // Plain camp grass: two triangles are enough (the texture is in world space)
+      // Plain camp grass: two triangles are enough (the grass marks are in world space)
       const x1 = x0 + W.CHUNK;
       const z1 = z0 + W.CHUNK;
-      B.tri(x0, 0, z0, x0, 0, z1, x1, 0, z0, R[0], G[0], Bl[0], 1);
-      B.tri(x1, 0, z1, x1, 0, z0, x0, 0, z1, R[0], G[0], Bl[0], 1);
+      const c = cAt(0);
+      B.triN(x0, 0, z0, x0, 0, z1, x1, 0, z0, UP, UP, UP, c, c, c, 1);
+      B.triN(x1, 0, z1, x1, 0, z0, x0, 0, z1, UP, UP, UP, c, c, c, 1);
       return;
     }
     for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {
@@ -470,32 +626,20 @@ export const wilderness: FeatureFactory = (ctx) => {
       const za = z0 + b * step;
       const xb = xa + step;
       const zc = za + step;
-      const fd = W.flatDist(xa + step / 2, za + step / 2);
-      const amp = 0.05 * W.smooth(8, 50, fd);
-      for (let t = 0; t < 2; t++) {
-        const j = amp ? 1 + (W.hash2(i0 + a, j0 + b, 7 + t) - 0.5) * 2 * amp : 1;
-        if (t === 0) {
-          // a, c, b
-          B.tri(xa, H[ka], za, xa, H[kc], zc, xb, H[kb], za,
-            ((R[ka] + R[kb] + R[kc]) / 3) * j, ((G[ka] + G[kb] + G[kc]) / 3) * j, ((Bl[ka] + Bl[kb] + Bl[kc]) / 3) * j,
-            (D[ka] + D[kb] + D[kc]) / 3);
-        } else {
-          // d, b, c
-          B.tri(xb, H[kd], zc, xb, H[kb], za, xa, H[kc], zc,
-            ((R[kd] + R[kb] + R[kc]) / 3) * j, ((G[kd] + G[kb] + G[kc]) / 3) * j, ((Bl[kd] + Bl[kb] + Bl[kc]) / 3) * j,
-            (D[kd] + D[kb] + D[kc]) / 3);
-        }
-      }
+      // a, c, b  and  d, b, c (per-vertex colours and normals: smooth, no facets)
+      B.triN(xa, H[ka], za, xa, H[kc], zc, xb, H[kb], za, nAt(ka), nAt(kc), nAt(kb), cAt(ka), cAt(kc), cAt(kb), (D[ka] + D[kb] + D[kc]) / 3);
+      B.triN(xb, H[kd], zc, xb, H[kb], za, xa, H[kc], zc, nAt(kd), nAt(kb), nAt(kc), cAt(kd), cAt(kb), cAt(kc), (D[kd] + D[kb] + D[kc]) / 3);
     }
     // Skirts hide the cracks between neighbours of different detail (both windings, so they show from either side)
     const edge = (ka: number, kb: number, ax: number, az: number, bx: number, bz: number) => {
       // Same colour as the edge and starting a hair below it, so the skirt never shows as a line from above
-      const r = R[ka], g = G[ka], bb = Bl[ka], d = D[ka];
+      const c = cAt(ka);
+      const d = D[ka];
       const ha = H[ka] - 0.06, hb = H[kb] - 0.06;
-      B.tri(ax, ha, az, bx, hb, bz, ax, ha - SKIRT, az, r, g, bb, d);
-      B.tri(bx, hb, bz, bx, hb - SKIRT, bz, ax, ha - SKIRT, az, r, g, bb, d);
-      B.tri(ax, ha, az, ax, ha - SKIRT, az, bx, hb, bz, r, g, bb, d);
-      B.tri(bx, hb, bz, ax, ha - SKIRT, az, bx, hb - SKIRT, bz, r, g, bb, d);
+      B.triN(ax, ha, az, bx, hb, bz, ax, ha - SKIRT, az, UP, UP, UP, c, c, c, d);
+      B.triN(bx, hb, bz, bx, hb - SKIRT, bz, ax, ha - SKIRT, az, UP, UP, UP, c, c, c, d);
+      B.triN(ax, ha, az, ax, ha - SKIRT, az, bx, hb, bz, UP, UP, UP, c, c, c, d);
+      B.triN(bx, hb, bz, ax, ha - SKIRT, az, bx, hb - SKIRT, bz, UP, UP, UP, c, c, c, d);
     };
     for (let s = 0; s < n; s++) {
       edge(s, s + 1, x0 + s * step, z0, x0 + (s + 1) * step, z0);
@@ -505,17 +649,40 @@ export const wilderness: FeatureFactory = (ctx) => {
     }
   }
 
+  /** Little grass tufts, ferns and flower clumps scattered over a near chunk (looks only: nothing to bump into). */
+  function groundCover(cx: number, cz: number) {
+    const r = mulberry32((cx * 92821) ^ (cz * 68917) ^ 0x5eed);
+    for (let k = 0; k < 34; k++) {
+      const x = cx * W.CHUNK + r() * W.CHUNK;
+      const z = cz * W.CHUNK + r() * W.CHUNK;
+      const pick2 = r();
+      if (W.flatDist(x, z) < 1) continue;
+      if (W.waterAt(x, z)) continue;
+      const L = W.lakeNear(x, z);
+      if (L && Math.hypot(x - L.x, z - L.z) < L.r + 2) continue;
+      const h = W.height(x, z);
+      const sl = W.slopeAt(x, z);
+      const biome = W.biomeAt(x, z, h, sl);
+      if (biome === "snow" || biome === "rocky" || sl > 0.7) continue;
+      if (biome === "forest" && pick2 < 0.45) storyFern(B, x, z, 0.6 + r() * 0.35, r, h - 0.05);
+      else if (biome === "meadow" && pick2 < 0.25) flowerClump(B, x, z, r, h - 0.03);
+      else grassTuft(B, x, z, 0.35 + r() * 0.3, r, h - 0.03, biome === "dry" ? 0x9a9a4a : biome === "autumn" ? 0x8a9a3e : 0x5aa845);
+    }
+  }
+
   const inChunk = (x: number, z: number, cx: number, cz: number) => W.chunkOf(x) === cx && W.chunkOf(z) === cz;
 
   function buildChunk(cx: number, cz: number, lod: 0 | 1) {
     const t0 = performance.now();
     const key = W.chunkKey(cx, cz);
     B.reset();
+    B.blobsOn = lod === 0;
     terrainInto(cx, cz, lod);
     for (const it of W.scatterChunk(cx, cz)) addItem(B, it, lod, picked.has(it.id));
+    if (lod === 0) groundCover(cx, cz);
     const mid = (v: number) => v * W.CHUNK + W.CHUNK / 2;
     for (const L of W.lakesAround(mid(cx), mid(cz), W.CHUNK)) {
-      if (inChunk(L.x, L.z, cx, cz)) B.disc(L.x, L.level, L.z, L.r, lod === 0 ? 28 : 18, 0x3d8fd1);
+      if (inChunk(L.x, L.z, cx, cz)) addLake(B, L, lod);
     }
     const extras: THREE.Object3D[] = [];
     for (const lm of W.landmarksAround(mid(cx), mid(cz), W.CHUNK)) {
@@ -586,21 +753,32 @@ export const wilderness: FeatureFactory = (ctx) => {
     const hx1 = (J.ccx + NEAR + 1) * W.CHUNK;
     const hz0 = (J.ccz - NEAR) * W.CHUNK;
     const hz1 = (J.ccz + NEAR + 1) * W.CHUNK;
-    // per-vertex colours
-    const R = new Float32Array(N * N);
-    const G = new Float32Array(N * N);
-    const Bl = new Float32Array(N * N);
+    // per-vertex colours and smooth normals
+    const CL = new Float32Array(N * N * 3);
+    const NR = new Float32Array(N * N * 3);
     const D = new Float32Array(N * N);
+    const H = J.h;
     for (let b = 0; b < N; b++) for (let a = 0; a < N; a++) {
       const k = b * N + a;
       const x = J.x0 + a * FAR_STEP;
       const z = J.z0 + b * FAR_STEP;
-      const c = W.groundColor(x, z, J.h[k], W.slopeAt(x + 0.01, z + 0.01), tmpCol);
-      R[k] = lin(c[0]);
-      G[k] = lin(c[1]);
-      Bl[k] = lin(c[2]);
-      D[k] = W.detailAt(x, z);
+      const sl = W.slopeAt(x + 0.01, z + 0.01);
+      const c = W.groundColor(x, z, H[k], sl, tmpCol);
+      CL[k * 3] = lin(c[0]);
+      CL[k * 3 + 1] = lin(c[1]);
+      CL[k * 3 + 2] = lin(c[2]);
+      const hl = H[b * N + Math.max(0, a - 1)], hr = H[b * N + Math.min(N - 1, a + 1)];
+      const hu = H[Math.max(0, b - 1) * N + a], hd = H[Math.min(N - 1, b + 1) * N + a];
+      const dx = (hr - hl) / (2 * FAR_STEP);
+      const dz = (hd - hu) / (2 * FAR_STEP);
+      const l = Math.hypot(dx, 1, dz);
+      NR[k * 3] = -dx / l;
+      NR[k * 3 + 1] = 1 / l;
+      NR[k * 3 + 2] = -dz / l;
+      D[k] = detailHere(x, z, H[k], sl);
     }
+    const cAt = (k: number) => CL.subarray(k * 3, k * 3 + 3);
+    const nAt = (k: number) => NR.subarray(k * 3, k * 3 + 3);
     B.reset();
     for (let b = 0; b < J.n; b++) for (let a = 0; a < J.n; a++) {
       const xa = J.x0 + a * FAR_STEP;
@@ -612,17 +790,14 @@ export const wilderness: FeatureFactory = (ctx) => {
       const kd = kc + 1;
       const xb = xa + FAR_STEP;
       const zc = za + FAR_STEP;
-      const H = J.h;
-      B.tri(xa, H[ka], za, xa, H[kc], zc, xb, H[kb], za,
-        (R[ka] + R[kb] + R[kc]) / 3, (G[ka] + G[kb] + G[kc]) / 3, (Bl[ka] + Bl[kb] + Bl[kc]) / 3, (D[ka] + D[kb] + D[kc]) / 3);
-      B.tri(xb, H[kd], zc, xb, H[kb], za, xa, H[kc], zc,
-        (R[kd] + R[kb] + R[kc]) / 3, (G[kd] + G[kb] + G[kc]) / 3, (Bl[kd] + Bl[kb] + Bl[kc]) / 3, (D[kd] + D[kb] + D[kc]) / 3);
+      B.triN(xa, H[ka], za, xa, H[kc], zc, xb, H[kb], za, nAt(ka), nAt(kc), nAt(kb), cAt(ka), cAt(kc), cAt(kb), (D[ka] + D[kb] + D[kc]) / 3);
+      B.triN(xb, H[kd], zc, xb, H[kb], za, xa, H[kc], zc, nAt(kd), nAt(kb), nAt(kc), cAt(kd), cAt(kb), cAt(kc), (D[kd] + D[kb] + D[kc]) / 3);
     }
     for (const L of W.lakesAround(J.x0 + FAR, J.z0 + FAR, FAR)) {
       const lx = W.chunkOf(L.x);
       const lz = W.chunkOf(L.z);
       if (Math.abs(lx - J.ccx) <= NEAR && Math.abs(lz - J.ccz) <= NEAR) continue;
-      B.disc(L.x, L.level + 0.6, L.z, L.r, 12, 0x3d8fd1);
+      B.disc(L.x, L.level + 0.6, L.z, L.r, 12, WATER);
     }
     const geo = B.geometry();
     liveGeos++;
@@ -927,8 +1102,7 @@ export const wilderness: FeatureFactory = (ctx) => {
       kit.world.skipBorderForest();
       kit.world.setFog(ctx.mobile ? 60 : 70, ctx.mobile ? 470 : 740);
       kit.world.setCameraFar(ctx.mobile ? 560 : 860);
-      const tex = kit.keep(grassTexture());
-      material = kit.keep(terrainMaterial(tex));
+      material = kit.keep(storyTerrainMaterial());
       const st = kit.keep(kit.labelTex("You are far from home! 🏠", "#7a4a26", "#fff8e1"));
       signMat = kit.keep(new THREE.MeshStandardMaterial({ map: st, roughness: 0.9 }));
       signGeo = kit.keep(new THREE.PlaneGeometry(3, 0.75));
@@ -1061,14 +1235,18 @@ export const wilderness: FeatureFactory = (ctx) => {
       const V = KART_VALLEY;
       const atKarts = (M.x > V.x0 - 4 && M.x < V.x1 + 4 && M.z > V.z0 - 4 && M.z < V.z1 + 4) ||
         (M.x > VALLEY_ROAD.x0 && M.x < VALLEY_ROAD.x1 && Math.abs(M.z - VALLEY_ROAD.z) < 6);
-      if (cd > 0 && !atKarts && !ctx.modeId()) {
+      // (Maple Town, its road and the far places have their own names: no "exploring the wild" there)
+      const inTownArea = (M.x > TOWN.x0 - 6 && M.x < TOWN.x1 + 6 && M.z > TOWN.z0 - 6 && M.z < TOWN.z1 + 6) ||
+        (Math.abs(M.x - TOWN_ROAD.x) < TOWN_ROAD.w && M.z > TOWN_ROAD.z0 - 2 && M.z < TOWN_ROAD.z1 + 2);
+      const named = atKarts || inTownArea || nearFarZone(M.x, M.z, 2);
+      if (cd > 0 && !named && !ctx.modeId()) {
         const home = W.homeDistance(M.x, M.z);
         h.pills.push(`🧭 ${W.distLabel(home)} from home${save.far >= 200 && home > 150 ? ` · best ${W.distLabel(save.far)}` : ""}`);
       }
       if (!h.status) {
         if (ctx.modeId() === "eagle") h.status = "🦅 Flying home";
         else if (swimmingWild) h.status = "🏊 Swimming";
-        else if (cd > 3 && !atKarts) h.status = "🌲 Exploring the wild";
+        else if (cd > 3 && !named) h.status = "🌲 Exploring the wild";
       }
       // Found landmarks (the map pins far ones to its edge)
       const found = save.found.slice(-12);

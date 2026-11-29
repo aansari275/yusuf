@@ -141,26 +141,26 @@ const job = (giver: GiverId, ask: string, thanks: string, need: Need, coins: num
 
 export const JOBS: Record<GiverId, Job[]> = {
   bruno: [
-    job("bruno", "Grrr, my tummy is rumbling! Bring me 2 snacks from the campsite and I'll pay you.", "Yum yum! Here's your money.", { anyFood: 2 }, 25, 100),
-    job("bruno", "I can smell PIZZA over at the RV park. Fetch me a pizza!", "Mmm, cheesy! You're a good friend.", { item: "pizza", count: 1 }, 40, 150),
-    job("bruno", "Big bear, BIG appetite. Bring me 3 snacks!", "*BURP* Oops. Thank you!", { anyFood: 3 }, 60, 200),
-    job("bruno", "The campers are cooking hot dogs on their campfires. Get me 2!", "Hot dogs! My favourite. Take this!", { item: "hotdog", count: 2 }, 70, 250),
+    job("bruno", "Grrr, my tummy is rumbling! Bring me *2 snacks* from the campsite and I'll pay you.", "Yum yum! Here's your money.", { anyFood: 2 }, 25, 100),
+    job("bruno", "I can smell PIZZA over at the *RV park*. Fetch me a *pizza*!", "Mmm, cheesy! You're a good friend.", { item: "pizza", count: 1 }, 40, 150),
+    job("bruno", "Big bear, BIG appetite. Bring me *3 snacks*!", "*BURP* Oops. Thank you!", { anyFood: 3 }, 60, 200),
+    job("bruno", "The campers are cooking *hot dogs* on their campfires. Get me *2*!", "Hot dogs! My favourite. Take this!", { item: "hotdog", count: 2 }, 70, 250),
   ],
   honey: [
-    job("honey", "Oh no, my cub lost his teddy bear! I think a camper took it to their tent. Can you find a teddy?", "His teddy! He's so happy. Thank you!", { item: "teddy", count: 1 }, 30, 150),
-    job("honey", "The rangers keep a jar of honey on their porch... my cub would LOVE it. Careful!", "Sweet, sweet honey! You're so brave.", { item: "honey", count: 1 }, 60, 250),
-    job("honey", "We're having a picnic! Could you bring us a watermelon?", "What a juicy picnic! Thank you, dear.", { item: "watermelon", count: 1 }, 50, 200),
+    job("honey", "Oh no, my cub lost his teddy bear! I think a camper took it to their tent. Can you find a *teddy*?", "His teddy! He's so happy. Thank you!", { item: "teddy", count: 1 }, 30, 150),
+    job("honey", "The rangers keep a jar of *honey* on their *porch*... my cub would LOVE it. Careful!", "Sweet, sweet honey! You're so brave.", { item: "honey", count: 1 }, 60, 250),
+    job("honey", "We're having a picnic! Could you bring us a *watermelon*?", "What a juicy picnic! Thank you, dear.", { item: "watermelon", count: 1 }, 50, 200),
   ],
   dolly: [
-    job("dolly", "Quack! The campers feed bread to everyone but me. Bring me some bread?", "Quack quack! Delicious!", { item: "bread", count: 1 }, 20, 100),
-    job("dolly", "My ducklings want cookies. Just 2, please. Quack!", "The ducklings are dancing! Thank you!", { item: "cookie", count: 2 }, 35, 150),
-    job("dolly", "A camper's frisbee would make the perfect boat for my ducklings!", "Look at them sail! Quaaack!", { item: "frisbee", count: 1 }, 40, 150),
+    job("dolly", "Quack! The campers feed bread to everyone but me. Bring me some *bread*?", "Quack quack! Delicious!", { item: "bread", count: 1 }, 20, 100),
+    job("dolly", "My ducklings want *cookies*. Just *2*, please. Quack!", "The ducklings are dancing! Thank you!", { item: "cookie", count: 2 }, 35, 150),
+    job("dolly", "A camper's *frisbee* would make the perfect boat for my ducklings!", "Look at them sail! Quaaack!", { item: "frisbee", count: 1 }, 40, 150),
   ],
   hazel: [
-    job("hazel", "Psst, partner! Bring me any 2 things from the campers to sell in my shop.", "Ooh, these will sell fast! Here's your cut.", { anyThing: 2 }, 30, 120),
-    job("hazel", "A camera! Campers pay big for cameras. Can you get one?", "Say cheese! Pleasure doing business.", { item: "camera", count: 1 }, 45, 180),
-    job("hazel", "My shop is so dark at night. I need a lantern!", "So cosy! Thank you, partner.", { item: "lantern", count: 1 }, 40, 160),
-    job("hazel", "The big one: a GUITAR from the RV park. Can you do it?", "We're rich! You're a legend, Sasquatch!", { item: "guitar", count: 1 }, 80, 300),
+    job("hazel", "Psst, partner! Bring me *any 2 things* from the campers to sell in my shop.", "Ooh, these will sell fast! Here's your cut.", { anyThing: 2 }, 30, 120),
+    job("hazel", "A *camera*! Campers pay big for cameras. Can you get one?", "Say cheese! Pleasure doing business.", { item: "camera", count: 1 }, 45, 180),
+    job("hazel", "My shop is so dark at night. I need a *lantern*!", "So cosy! Thank you, partner.", { item: "lantern", count: 1 }, 40, 160),
+    job("hazel", "The big one: a *GUITAR* from the *RV park*. Can you do it?", "We're rich! You're a legend, Sasquatch!", { item: "guitar", count: 1 }, 80, 300),
   ],
 };
 
@@ -183,6 +183,8 @@ export interface Stats {
   fish: number;
   nightSteals: number;
   sleeps: number;
+  /** Zoomed somewhere with the map. */
+  travels: number;
 }
 
 export interface GameState {
@@ -191,7 +193,10 @@ export interface GameState {
   coins: number;
   points: number;
   bag: ItemKind[];
+  /** Clothes you own. */
   clothes: ClothesId[];
+  /** Clothes you own but took off in your wardrobe (they do nothing until you put them back on). */
+  off: ClothesId[];
   jobStep: Record<GiverId, number>;
   accepted: Record<GiverId, boolean>;
   badges: string[]; // every badge ever earned (saved between games)
@@ -201,6 +206,8 @@ export interface GameState {
   shovel: boolean; // can dig for treasure
   kart: boolean; // owns a go-kart
   turbo: boolean; // kart turbo upgrade
+  /** Extra bag slots from features (a bigger pocket, a cart…), kept between games. */
+  extraSlots: number;
   stats: Stats;
 }
 
@@ -212,6 +219,7 @@ export function newGame(savedBadges: string[] = []): GameState {
     points: 0,
     bag: [],
     clothes: [],
+    off: [],
     jobStep: { bruno: 0, honey: 0, dolly: 0, hazel: 0 },
     accepted: { bruno: false, honey: false, dolly: false, hazel: false },
     badges: [...savedBadges],
@@ -221,9 +229,10 @@ export function newGame(savedBadges: string[] = []): GameState {
     shovel: false,
     kart: false,
     turbo: false,
+    extraSlots: 0,
     stats: {
       steals: 0, foodSteals: 0, unseenSteals: 0, rvSteals: 0, eaten: 0, escapes: 0, sold: 0, jobsDone: 0,
-      fish: 0, nightSteals: 0, sleeps: 0,
+      fish: 0, nightSteals: 0, sleeps: 0, travels: 0,
     },
   };
 }
@@ -231,29 +240,59 @@ export function newGame(savedBadges: string[] = []): GameState {
 /** Things you own that are kept between games (saved by the engine as `${SAVE_PREFIX}:stuff`). */
 export interface Stuff {
   clothes: ClothesId[];
+  /** Owned clothes left in the wardrobe. */
+  off: ClothesId[];
   rod: boolean;
   shovel: boolean;
+  /** Extra bag slots, by the id of what gave them (features' `bag.addSlots`). */
+  slots: Record<string, number>;
+  /** Tree-house decorations you own (features' `home.own`). */
+  decor: string[];
 }
+
+/** All the extra bag slots in a Stuff save. */
+export const extraSlots = (st: Stuff) => Object.values(st.slots).reduce((n, v) => n + v, 0);
 
 /** Reads saved stuff (JSON text). Anything odd is ignored, so a broken save just starts fresh. */
 export function parseStuff(raw: string | null | undefined): Stuff {
-  const out: Stuff = { clothes: [], rod: false, shovel: false };
+  const out: Stuff = { clothes: [], off: [], rod: false, shovel: false, slots: {}, decor: [] };
   try {
     const v = raw ? JSON.parse(raw) : null;
     if (!v || typeof v !== "object") return out;
     if (Array.isArray(v.clothes)) {
       for (const c of v.clothes) if (SHOP.some((x) => x.id === c) && !out.clothes.includes(c)) out.clothes.push(c);
     }
+    if (Array.isArray(v.off)) {
+      for (const c of v.off) if (out.clothes.includes(c) && !out.off.includes(c)) out.off.push(c);
+    }
     out.rod = v.rod === true;
     out.shovel = v.shovel === true;
+    if (v.slots && typeof v.slots === "object" && !Array.isArray(v.slots)) {
+      for (const [id, n] of Object.entries(v.slots)) {
+        if (typeof n === "number" && Number.isFinite(n) && n > 0) out.slots[id] = Math.min(10, Math.floor(n));
+      }
+    }
+    if (Array.isArray(v.decor)) for (const d of v.decor) if (typeof d === "string" && !out.decor.includes(d)) out.decor.push(d);
   } catch {
     /* bad JSON: start fresh */
   }
   return out;
 }
 
-export const has = (s: GameState, c: ClothesId) => s.clothes.includes(c);
-export const bagMax = (s: GameState) => (has(s, "backpack") ? 7 : 4);
+/** Wearing it (owned and not left in the wardrobe). Everything that matters in the game uses this. */
+export const has = (s: GameState, c: ClothesId) => s.clothes.includes(c) && !s.off.includes(c);
+/** Owns it (wearing it or not). */
+export const owns = (s: GameState, c: ClothesId) => s.clothes.includes(c);
+
+/** Wardrobe: put an owned piece of clothing on or take it off. Returns true when it is now worn. */
+export function toggleWear(s: GameState, c: ClothesId): boolean {
+  if (!owns(s, c)) return false;
+  const i = s.off.indexOf(c);
+  if (i >= 0) s.off.splice(i, 1);
+  else s.off.push(c);
+  return has(s, c);
+}
+export const bagMax = (s: GameState) => (has(s, "backpack") ? 7 : 4) + (s.extraSlots || 0);
 export const disguise = (s: GameState) => (has(s, "hat") ? 1 : 0) + (has(s, "shirt") ? 1 : 0);
 
 /** Only stolen things get you in trouble. Fish you caught yourself are yours. */
@@ -312,6 +351,12 @@ function eatAt(s: GameState, i: number, bonus: number) {
   return k;
 }
 
+/** Eat the snack at bag index i (null if it is not food). */
+export function eatItem(s: GameState, i: number): ItemKind | null {
+  const k = s.bag[i];
+  return k != null && isFood(k) ? eatAt(s, i, 1) : null;
+}
+
 /** Eat one snack from the bag — the one no friend is waiting for, if possible. */
 export function eatOne(s: GameState): ItemKind | null {
   const wanted = wantedItems(s);
@@ -341,14 +386,40 @@ export function sell(s: GameState, i: number): number {
   return ITEMS[k].price;
 }
 
+// ── Hazel buys camper stuff and treasure, but not fish ────────────────────────
+
+/** What Hazel says about fish. Fish (ITEMS still has their prices) go to the fish buyer instead. */
+export const HAZEL_NO_FISH = "I don't sell fish, partner! Take them to a fisher person 🐟";
+
+/** Will Hazel buy this? Fish no (the old boot is not a fish, she'll take it); food no; anything with a price yes. */
+export const hazelBuys = (k: ItemKind) => ITEMS[k].price > 0 && !(isFish(k) && k !== "boot");
+
+/** Sell one thing from the bag to Hazel (0 if she doesn't buy it). */
+export function sellToHazel(s: GameState, i: number): number {
+  const k = s.bag[i];
+  if (k == null || !hazelBuys(k)) return 0;
+  return sell(s, i);
+}
+
+/** Indices of everything Hazel would buy in one go: not food, not what friends want, never fish. */
+export function hazelSellAll(s: GameState): number[] {
+  const wanted = wantedItems(s);
+  const out: number[] = [];
+  s.bag.forEach((k, i) => {
+    if (hazelBuys(k) && !wanted.includes(k)) out.push(i);
+  });
+  return out;
+}
+
 export type BuyResult = "ok" | "owned" | "poor";
 
 export function buy(s: GameState, id: ClothesId): BuyResult {
   const item = SHOP.find((x) => x.id === id)!;
-  if (has(s, id)) return "owned";
+  if (owns(s, id)) return "owned";
   if (s.coins < item.price) return "poor";
   s.coins -= item.price;
   s.clothes.push(id);
+  s.off = s.off.filter((c) => c !== id);
   return "ok";
 }
 
@@ -451,7 +522,7 @@ export const BADGES: Badge[] = [
   { id: "pond-shark", name: "Shark Catcher", emoji: "🦈", desc: "Show Otis the Pond Shark", test: (s) => s.guide.includes("shark") },
   { id: "angler", name: "Master Angler", emoji: "📖", desc: "Fill the whole Fishing Guide", test: (s) => GUIDE.every((k) => s.guide.includes(k)) },
   { id: "night-owl", name: "Night Owl", emoji: "🦉", desc: "Steal 3 things at night", test: (s) => s.stats.nightSteals >= 3 },
-  { id: "sleepyhead", name: "Sleepyhead", emoji: "😴", desc: "Sleep in your treehouse", test: (s) => s.stats.sleeps >= 1 },
+  { id: "sleepyhead", name: "Sleepyhead", emoji: "😴", desc: "Sleep in your tree house", test: (s) => s.stats.sleeps >= 1 },
   { id: "camp-legend", name: "Camp Legend", emoji: "👑", desc: "Finish every single job", test: (s) => s.stats.jobsDone >= TOTAL_JOBS },
 ];
 
@@ -476,8 +547,10 @@ export const VIEW: Record<Watcher, { range: number; fov: number }> = {
   ranger: { range: 14, fov: 1.9 },
 };
 
-export function viewRange(w: Watcher, sneaking: boolean, slippers: boolean, investigating = false, dark = false) {
-  return VIEW[w].range * (sneaking ? (slippers ? 0.45 : 0.6) : 1) * (investigating ? 1.3 : 1) * (dark ? 0.75 : 1);
+/** How far a watcher sees. Rain (0…1) cuts it by up to a quarter, like the dark does. */
+export function viewRange(w: Watcher, sneaking: boolean, slippers: boolean, investigating = false, dark = false, rain = 0) {
+  return VIEW[w].range * (sneaking ? (slippers ? 0.45 : 0.6) : 1) * (investigating ? 1.3 : 1) * (dark ? 0.75 : 1) *
+    (1 - 0.25 * Math.min(1, Math.max(0, rain)));
 }
 
 export interface SeeInput {
@@ -493,6 +566,7 @@ export interface SeeInput {
   slippers: boolean;
   investigating?: boolean;
   dark?: boolean; // night time: nobody can see as far
+  rain?: number; // 0…1: rain makes it harder to see far
 }
 
 /**
@@ -504,7 +578,7 @@ export function seeRate(o: SeeInput): number {
   if (o.hidden || o.blocked) return 0;
   if (!o.stealing && !o.carrying) return 0;
   if (o.watcher === "camper" && o.disguise >= 2) return 0;
-  const range = viewRange(o.watcher, o.sneaking, o.slippers, o.investigating, o.dark) * (o.stealing ? 1.25 : 1);
+  const range = viewRange(o.watcher, o.sneaking, o.slippers, o.investigating, o.dark, o.rain) * (o.stealing ? 1.25 : 1);
   const bumped = o.dist < (o.sneaking ? 1.2 : 2.2);
   if (!bumped && (o.dist > range || o.angle > VIEW[o.watcher].fov / 2)) return 0;
   let r = (o.watcher === "ranger" ? 1.3 : 1) * (1 + 1.5 * Math.max(0, 1 - o.dist / range));
@@ -513,6 +587,92 @@ export function seeRate(o: SeeInput): number {
   if (o.investigating) r *= 1.5;
   return r;
 }
+
+// ── Being heard ─────────────────────────────────────────────────────────────
+//
+// Rangers and awake campers can also HEAR. Running makes a little footstep noise; sneaking makes none.
+// Someone who hears a noise turns and walks a few steps towards it with a "?" (they don't know it's you yet:
+// only seeing you with loot gets you in trouble). Kept small and forgiving for a young player.
+
+/** How far a noise of loudness 1 carries (metres). Footsteps are much quieter. */
+export const HEAR_RANGE: Record<Watcher, number> = { camper: 9, ranger: 12 };
+/** Footstep noise every this many seconds while running. */
+export const STEP_EVERY = 0.4;
+/** How loud running is (0 = silent). Sneaking, standing, or a slow walk (a gentle tilt of the joystick) are silent. */
+export function footstepLoud(speed: number, sneaking: boolean): number {
+  if (sneaking || speed < 3.6) return 0;
+  return 0.45; // ≈ 4 m for a camper, 5.4 m for a ranger
+}
+
+export interface HearInput {
+  watcher: Watcher;
+  dist: number;
+  loud: number;
+  /** A tent, an RV or a big tree is between them (muffles it to half). */
+  blocked: boolean;
+  /** Asleep in a tent / sheltering from the rain / indoors: hears nothing. */
+  asleep: boolean;
+  /** Rain is noisy: it drowns out small sounds (0…1). */
+  rain?: number;
+}
+
+/** Can this watcher hear a noise of loudness `loud` from `dist` metres away? */
+export function hears(o: HearInput): boolean {
+  if (o.asleep || o.loud <= 0) return false;
+  const r = HEAR_RANGE[o.watcher] * o.loud * (o.blocked ? 0.5 : 1) * (1 - 0.4 * Math.min(1, Math.max(0, o.rain ?? 0)));
+  return o.dist <= r;
+}
+
+/** Where someone who heard a noise walks to: a few steps towards it (never further than `steps` metres). */
+export function investigateSpot(fromX: number, fromZ: number, noiseX: number, noiseZ: number, steps = 4): [number, number] {
+  const dx = noiseX - fromX;
+  const dz = noiseZ - fromZ;
+  const d = Math.hypot(dx, dz);
+  if (d <= steps || d < 1e-6) return [noiseX, noiseZ];
+  return [fromX + (dx / d) * steps, fromZ + (dz / d) * steps];
+}
+
+// ── Being chased: no safe home any more ─────────────────────────────────────
+
+export interface Heat {
+  /** A ranger is chasing the monkey. */
+  chased: boolean;
+  /** Someone's suspicion is going up (the "👀 Someone is watching" status). */
+  watched: boolean;
+  /** A camper shouted MONKEY and is running to a ranger. */
+  alarmed: boolean;
+}
+
+/** Why a door will not open right now (null = it opens). Hiding indoors is not a way out of trouble. */
+export function doorBlock(h: Heat): string | null {
+  if (h.chased) return "A ranger is after you! Hide in a bush or run! 🌿";
+  if (h.alarmed) return "A camper is telling a ranger! Hide in a bush or run! 🌿";
+  if (h.watched) return "Someone is watching you! Hide in a bush first 🌿";
+  return null;
+}
+
+/** The hidden-in-a-bush rule for a chasing ranger: he only spots a hidden monkey this close. */
+export const HIDE_SPOT_DIST = 1.2;
+
+export interface TravelCheck extends Heat {
+  /** Carrying stolen things (fish and treasure are fine). */
+  loot: boolean;
+  /** In a race, challenge, canoe, kart, digging… */
+  busy: boolean;
+  indoors: boolean;
+}
+
+/** Why the map's "Go there! ⚡" is not allowed right now (null = zoom away). */
+export function travelBlock(t: TravelCheck): string | null {
+  if (t.indoors) return "Go outside first 🚪";
+  if (t.chased || t.watched || t.alarmed) return "You can't zoom away while someone is watching! Hide first 🌿";
+  if (t.busy) return "Finish what you're doing first, then zoom! ⚡";
+  if (t.loot) return "Your bag is full of loot: walk it home sneakily! 🤫";
+  return null;
+}
+
+/** Is it bedtime? (Bed works from dusk until morning.) */
+export const bedtime = (night: number) => night > 0.3;
 
 // ── Day and night ───────────────────────────────────────────────────────────
 
@@ -543,3 +703,120 @@ export function sleep(s: GameState) {
 export function nextDay(s: GameState) {
   s.day++;
 }
+
+// ── A game in progress, kept in the save slot ───────────────────────────────
+
+/** What a save slot remembers about the game being played (clothes and tools are in Stuff). */
+export interface GameSave {
+  v: 1;
+  hunger: number;
+  lives: number;
+  coins: number;
+  points: number;
+  bag: ItemKind[];
+  jobStep: Record<GiverId, number>;
+  accepted: Record<GiverId, boolean>;
+  guide: FishKind[];
+  day: number;
+  stats: Stats;
+  /** How far through the day (0…1). */
+  clock: number;
+}
+
+export function gameSave(s: GameState, clock: number): GameSave {
+  return {
+    v: 1, hunger: s.hunger, lives: s.lives, coins: s.coins, points: s.points, bag: [...s.bag],
+    jobStep: { ...s.jobStep }, accepted: { ...s.accepted }, guide: [...s.guide], day: s.day, stats: { ...s.stats }, clock,
+  };
+}
+
+const num = (v: unknown, lo: number, hi: number, d: number) =>
+  typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d;
+
+/** Reads a game save (JSON text). Anything broken gives null (then a new game starts). A game that was over is null too. */
+export function parseGameSave(raw: string | null | undefined): GameSave | null {
+  try {
+    const v = raw ? JSON.parse(raw) : null;
+    if (!v || typeof v !== "object" || v.v !== 1) return null;
+    const lives = Math.round(num(v.lives, 0, START_LIVES, 0));
+    if (lives <= 0) return null;
+    const fresh = newGame();
+    const jobStep = { ...fresh.jobStep };
+    const accepted = { ...fresh.accepted };
+    for (const g of GIVER_IDS) {
+      jobStep[g] = Math.round(num(v.jobStep?.[g], 0, JOBS[g].length, 0));
+      accepted[g] = v.accepted?.[g] === true && jobStep[g] < JOBS[g].length;
+    }
+    const stats = { ...fresh.stats };
+    for (const k of Object.keys(stats) as (keyof Stats)[]) stats[k] = Math.round(num(v.stats?.[k], 0, 1e9, 0));
+    return {
+      v: 1,
+      hunger: num(v.hunger, 1, MAX_HUNGER, 80),
+      lives,
+      coins: Math.round(num(v.coins, 0, 1e9, 0)),
+      points: Math.round(num(v.points, 0, 1e9, 0)),
+      bag: Array.isArray(v.bag) ? v.bag.filter((k: unknown): k is ItemKind => typeof k === "string" && k in ITEMS).slice(0, 20) : [],
+      jobStep,
+      accepted,
+      guide: Array.isArray(v.guide) ? GUIDE.filter((k) => v.guide.includes(k)) : [],
+      day: Math.round(num(v.day, 1, 1e6, 1)),
+      stats,
+      clock: num(v.clock, 0, 0.999, 0.03),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Put a saved game back into a fresh game state. */
+export function applyGameSave(s: GameState, g: GameSave) {
+  s.hunger = g.hunger;
+  s.lives = g.lives;
+  s.coins = g.coins;
+  s.points = g.points;
+  s.bag = [...g.bag];
+  s.jobStep = { ...g.jobStep };
+  s.accepted = { ...g.accepted };
+  s.guide = [...g.guide];
+  s.day = g.day;
+  s.stats = { ...g.stats };
+}
+
+// ── Settings (shared by every save slot) ────────────────────────────────────
+
+export interface Settings {
+  music: boolean;
+  sound: boolean;
+  haptics: boolean;
+}
+
+export function parseSettings(raw: string | null | undefined): Settings {
+  const out: Settings = { music: true, sound: true, haptics: true };
+  try {
+    const v = raw ? JSON.parse(raw) : null;
+    if (v && typeof v === "object") for (const k of ["music", "sound", "haptics"] as const) if (typeof v[k] === "boolean") out[k] = v[k];
+  } catch {
+    /* defaults */
+  }
+  return out;
+}
+
+// ── Talk text markup ────────────────────────────────────────────────────────
+
+/** Talk text can mark KEY WORDS with stars: "Bring me *2 snacks*!". Splits it into plain and highlighted parts. */
+export function parseMarkup(text: string): { text: string; hi: boolean }[] {
+  const out: { text: string; hi: boolean }[] = [];
+  const re = /\*([^*\n]+)\*/g;
+  let at = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > at) out.push({ text: text.slice(at, m.index), hi: false });
+    out.push({ text: m[1], hi: true });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push({ text: text.slice(at), hi: false });
+  return out;
+}
+
+/** The same text without the stars (for toasts, signs, screen readers). */
+export const plainText = (text: string) => parseMarkup(text).map((p) => p.text).join("");

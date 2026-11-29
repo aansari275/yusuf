@@ -17,9 +17,11 @@
 
 import type * as THREE from "three";
 import type { Scenery } from "./models";
-import type { Badge, FishKind, GameState, Watcher } from "./logic";
+import type { Badge, FishKind, GameState, ItemKind, Watcher } from "./logic";
+import type { WaterId } from "./pondLogic";
 import type { InputState, Tone } from "./engine";
 import type { XZ } from "./layout";
+import type { RoomBlock, RoomShape } from "./interiorLogic";
 
 // ── Small shared shapes ─────────────────────────────────────────────────────
 
@@ -86,6 +88,31 @@ export interface ControlMode {
   alt?: () => Alt | null;
   /** Called once when the mode ends for any reason. "cleared" = ctx.clearMode() was called. */
   onExit?: (reason: "cleared" | "caught" | "over" | "menu" | "reset" | "replaced") => void;
+  /** Touch buttons to hide while this mode is active. Default (not set): BOTH are hidden in a mode, so a car,
+   * skis or a canoe never show Sneak / Eat. Pass [] to keep both, or ["sneak"] to keep only Eat. */
+  hideButtons?: ("sneak" | "eat")[];
+  /** More than one second-button at once (shown as a small stack, up to 3; keys X, Z, V). Takes the place of `alt` when present. */
+  alts?(): Alt[];
+}
+
+/** A decoration for the inside of Sasquatch's tree house (a rug, a lamp, a poster, a fish tank…). */
+export interface HomeDecor {
+  id: string;
+  name: string;
+  emoji: string;
+  /** Draw it in the home room. Room coordinates: floor y = 0, centre (0, 0). Keep clear of the bed, table, wardrobe and door. */
+  build(k: RoomKit): void;
+}
+
+/** A page a feature adds to the "My backpack" screen (e.g. a Treasure Book summary). */
+export interface BackpackPage {
+  id: string;
+  /** Tab text, e.g. "📖 Treasure". Keep it short. */
+  tab: string;
+  title: string;
+  /** A line or two at the top (talk markup *like this* works). */
+  text?: string;
+  rows: TalkRow[];
 }
 
 /** A button in a talk dialog. */
@@ -113,7 +140,7 @@ export interface TalkDialog {
   who: string;
   /** Big emoji at the top. */
   emoji: string;
-  /** What they say. Keep it to 1–3 short sentences. */
+  /** What they say. Keep it to 1–3 short sentences. Mark KEY WORDS with stars: "Bring me *2 snacks*!" (shown in a warm colour). */
   text: string;
   /** Optional list (e.g. the Fishing Guide). */
   rows?: TalkRow[];
@@ -144,6 +171,8 @@ export interface MapMark {
   label?: string;
   /** Show it only on the close-up camp map or only on the big map (default: both). */
   only?: "camp" | "big";
+  /** Map travel to this place lands here (e.g. in front of a door) instead of a couple of metres from it. */
+  go?: XZ;
 }
 
 /** A line or shape on the map overlay (a race track, a valley…). */
@@ -189,7 +218,30 @@ export interface NpcView {
   readonly active: boolean;
   /** "idle" | "walk" | "alarm" | "report" | "return" | "sleep" | "patrol" | "look" | "investigate" | "chase" | "search" … */
   readonly state: string;
+  /** Which way the body faces (radians, atan2(dx, dz)); the head may be turned a little more (see `look`). */
+  readonly yaw: number;
+  /** Extra head turn on top of yaw (so they look where yaw + look points). */
+  readonly look: number;
+  /** How suspicious they are of the monkey right now, 0 (calm) … 1 (alarm / chase). */
+  readonly sus: number;
 }
+
+/** "Things to try" entry a feature adds to the backpack checklist. Keep the text short (under ~45 letters). */
+export interface TryIdea {
+  /** Unique id (kept in the save once ticked), e.g. "ski". */
+  id: string;
+  emoji: string;
+  text: string;
+  /** Done yet? `badges` = every badge id earned in this save slot. Called now and then; keep it cheap. */
+  done: (g: GameState, badges: readonly string[]) => boolean;
+}
+
+/** Something that happened which other features may care about (see Feature.onEvent and ctx.emit). */
+export type GameEvent =
+  /** The monkey stole something (the engine sends this for camp tables, tents and RVs; features send their own). */
+  | { type: "steal"; item: ItemKind | string; x: number; z: number; by: string }
+  /** A challenge or race was won with a medal. */
+  | { type: "medal"; id: string; medal: "gold" | "silver" | "bronze"; by: string };
 
 /** Collision circle. `monkeyPasses` = only NPCs bump into it (the lake). `los` = blocks line of sight. */
 export interface Circle {
@@ -198,6 +250,22 @@ export interface Circle {
   r: number;
   los: boolean;
   monkeyPasses?: boolean;
+}
+
+/** Extra fishing water for the lake's rod (a river, a far pond…): one or more circles that together are the water. */
+export interface ExtraWater {
+  /** Unique id, e.g. "brook". */
+  id: string;
+  /** Shown in toasts, e.g. "the Bubbling Brook". */
+  name: string;
+  /** Circles of open water (a river = a row of small circles along it). Fish swim and the bobber lands inside them. */
+  parts: { x: number; z: number; r: number }[];
+  /** Water surface height (default 0.06, like the camp ponds). */
+  level?: number;
+  /** Which fish live here, using the table of an existing water (default "duck"). */
+  fish?: WaterId;
+  /** Fish shadows (default 3). */
+  shadows?: number;
 }
 
 /** Axis-aligned collision box (half width/depth). */
@@ -225,6 +293,90 @@ export interface LakeApi {
   randomWaterPoint: (margin?: number) => { x: number; z: number };
   /** Called every time a fish (or boot) is caught. isNew = Otis hasn't seen this kind yet. Returns an unsubscribe. */
   onFish: (fn: (kind: FishKind, isNew: boolean) => void) => () => void;
+  /** Make more water fishable with the rod (cast from its bank). Same id again replaces it. Optional: older lakes lack it. */
+  addWater?: (w: ExtraWater) => void;
+}
+
+// ── Rooms you can go inside (the tree house, Hazel's tree shop, later a mall or a hospital…) ──
+//
+// Room coordinates: floor at y = 0, centre (0, 0), metres. The camera looks in from +z, high up, and the
+// front wall (+z) is cut away. The engine draws the floor, the walls, a glowing doormat with a
+// "Way out" sign at `door`, and lights the room; build() adds the furniture.
+
+/** Something to do inside a room (like a Target, but at a fixed spot). */
+export interface InteriorHotspot {
+  x: number;
+  z: number;
+  /** Offered when the monkey is this close (default 1.6). */
+  reach?: number;
+  /** Button text, or a function returning it (null = not now). */
+  prompt: string | (() => string | null);
+  act: () => void;
+  priority?: number;
+}
+
+/** Passed to an interior's build(). Everything goes into the room's own group (in room coordinates). */
+export interface RoomKit {
+  /** The room's group (shown only while you are in this room). Add your own meshes here. */
+  group: THREE.Group;
+  /** Batched static part: one merged mesh per room. geo is one of kit.geo (or any geometry). */
+  add: (geo: THREE.BufferGeometry, color: THREE.ColorRepresentation, x: number, y: number, z: number,
+    sx: number, sy: number, sz: number, ry?: number, rx?: number, rz?: number) => void;
+  /** Unit shapes: a rounded box, a cylinder, a smooth ball, a cone, a torus ring (radius 0.5, tube 0.1). */
+  geo: { box: THREE.BufferGeometry; cyl: THREE.BufferGeometry; ball: THREE.BufferGeometry; cone: THREE.BufferGeometry; ring: THREE.BufferGeometry };
+  /** Furniture the monkey bumps into. */
+  block: (b: RoomBlock) => void;
+  /** A window pane facing `ry` (0 = facing +z); it shows the sky colour outside (day blue, night dark). */
+  window: (x: number, y: number, z: number, w: number, h: number, ry: number, round?: boolean) => void;
+  /** A small glowing lamp (emissive ball) of this colour. */
+  glow: (x: number, y: number, z: number, size: number, color: THREE.ColorRepresentation) => THREE.Mesh;
+  /** A floating text label (sprite), e.g. above a bed. */
+  label: (text: string, x: number, y: number, z: number, bg?: string, w?: number) => THREE.Sprite;
+  keep: <T extends { dispose: () => void }>(x: T) => T;
+  labelTex: (text: string, bg: string, fg: string, w?: number, h?: number) => THREE.CanvasTexture;
+  makeMarker: (tex: THREE.Texture, scale: number) => { s: THREE.Sprite; m: THREE.SpriteMaterial };
+  tex: BuildKit["tex"];
+  mobile: boolean;
+}
+
+export interface InteriorDef {
+  /** Unique id, e.g. "home", "shop". */
+  id: string;
+  /** Shown in the status pill while inside, e.g. "Sasquatch's Tree House". */
+  title: string;
+  emoji: string;
+  shape: RoomShape;
+  /** Wall height (default 2.8). */
+  wallHeight?: number;
+  colors?: { floor?: number; wall?: number; trim?: number };
+  /** Cosy lights (independent of day and night). */
+  light?: { color?: number; intensity?: number; lamp?: number };
+  /** Where you stand after coming in, and which way you face. */
+  spawn: { x: number; z: number; yaw: number };
+  /** The inside door: standing here offers "Go outside 🚪". */
+  door: { x: number; z: number };
+  /** Outdoors: standing here offers `prompt` (e.g. "Go inside 🏠"); leaving puts you back here facing `yaw`. */
+  entrance: { x: number; z: number; yaw: number; reach?: number; prompt: string };
+  build?: (k: RoomKit) => void;
+  hotspots?: InteriorHotspot[];
+  /** Extra targets inside (called every frame while in this room). */
+  target?: () => Target | null;
+  /** Why the door won't open right now (null = it opens). Chases are checked by the engine already. */
+  canEnter?: () => string | null;
+  /** Every frame while you are inside. */
+  update?: (dt: number) => void;
+  onEnter?: () => void;
+  onExit?: (reason: ExitReason) => void;
+}
+
+/** Why you left a room: walked out, got caught/fainted, game over, back to the menu, new game, teleport. */
+export type ExitReason = "door" | "caught" | "over" | "menu" | "reset" | "teleport";
+
+export interface InteriorsApi {
+  /** Add a room (builds it straight away). Call from your factory or build(). */
+  add: (def: InteriorDef) => void;
+  get: (id: string) => InteriorDef | null;
+  list: () => readonly InteriorDef[];
 }
 
 // ── Build time ──────────────────────────────────────────────────────────────
@@ -279,8 +431,8 @@ export interface BuildKit {
   badgeTex: (symbol: string, bg: string, fg: string) => THREE.CanvasTexture;
   /** A floating marker sprite (always on top). Its material is kept for you. */
   makeMarker: (tex: THREE.Texture, scale: number) => { s: THREE.Sprite; m: THREE.SpriteMaterial };
-  /** Shared marker textures: "?" yellow, "!" red, "!" yellow (job), "✓" green, "…" grey. */
-  tex: { q: THREE.Texture; alarm: THREE.Texture; job: THREE.Texture; ready: THREE.Texture; wait: THREE.Texture };
+  /** Shared marker textures: "?" yellow, "!" red, "!" yellow (job), "✓" green, "…" grey, "z" (sleeping). */
+  tex: { q: THREE.Texture; alarm: THREE.Texture; job: THREE.Texture; ready: THREE.Texture; wait: THREE.Texture; zz: THREE.Texture };
   /** Switches for the ground, border forest, fog and camera far plane. */
   world: WorldOptions;
 }
@@ -311,7 +463,49 @@ export interface Sfx {
   noise: (dur: number, freq: number, vol: number, delay?: number) => void;
 }
 
-export interface FeatureContext {
+/**
+ * The newer plug-in services (kept as their own interface so `next(ctx)` in featuresNext.ts stays a plain
+ * pass-through for code written before they existed).
+ */
+export interface NextApi {
+  /** Extra bag slots that are kept between games. Calling again with the same id does nothing. */
+  bag: { addSlots(id: string, n: number): void; extra(): number };
+  /** Home decorations, kept between games. `own` makes it appear in the tree house from now on. */
+  home: { addDecor(def: HomeDecor): void; own(id: string): void; owns(id: string): boolean };
+  /** True while the big action button (or Space / Enter) is held down. */
+  actionHeld(): boolean;
+  /** Something noisy happened here (loud 0…1; 1 carries ~9 m for a camper, ~12 m for a ranger). Awake campers and
+   * rangers who hear it turn and walk a few steps towards it with a "?". */
+  noise(x: number, z: number, loud: number): void;
+  /** Player settings from the settings book (live object, read it each time). No music when music is off;
+   * ctx.vibrate already does nothing when haptics is off. */
+  settings: { music: boolean; sound: boolean; haptics: boolean };
+  /** Web Audio for music and ambience: `music` and `sound` are gain nodes that already follow the settings and the
+   * mute button (connect your nodes to them). Null until the player has tapped once. */
+  audio(): { ac: AudioContext; music: GainNode; sound: GainNode } | null;
+  /** How hard it is raining right now, 0 (dry) … 1 (pouring). The weather feature calls set(); everyone else only
+   * reads. Above 0.5 campers shelter in their tents and RVs and rangers see less far.
+   * `look()` is for the weather feature: the engine multiplies its lights and fog by these AFTER its own day/night
+   * colouring every frame (1 = no change). Features' update() runs after that colouring too, so ctx.skyColor and
+   * ctx.fogColor may be tinted there. */
+  weather: { rain: number; set(rain: number): void; look?(l: WeatherLook): void };
+}
+
+/** How the weather changes the light (all 1 = a normal day). */
+export interface WeatherLook {
+  /** Soft sky light (hemisphere) ×. */
+  ambient: number;
+  /** Sunlight ×. */
+  sun: number;
+  /** Fog start / end distance ×. */
+  fogNear: number;
+  fogFar: number;
+}
+
+/** Extra options a ControlMode may carry (now part of ControlMode itself). */
+export type NextModeOptions = Pick<ControlMode, "hideButtons" | "alts">;
+
+export interface FeatureContext extends NextApi {
   /** The current game state (a new object every game, so read it each time). */
   readonly s: GameState;
   /** The player's pose. */
@@ -362,8 +556,44 @@ export interface FeatureContext {
   isChased: () => boolean;
   /** All campers and rangers (read-only, no allocation). */
   npcs: () => readonly NpcView[];
-  /** Is the monkey inside the home safe zone? */
+  /** Is the monkey inside his tree house? (Home is no longer a safe zone: rangers keep chasing outside.) */
   atHome: () => boolean;
+
+  // Rooms
+  readonly interiors: InteriorsApi;
+  /** Go into a room (with a quick fade). Returns false (and says why) if the door won't open now. */
+  enterInterior: (id: string) => boolean;
+  /** Leave the room you are in (quick fade), back to its entrance outdoors. */
+  exitInterior: () => void;
+  /** Id of the room the monkey is in, or null outdoors. While indoors ctx.player stays at the entrance
+   * (speed 0); campers and rangers can't see him; features' target/alt/movement are not asked. */
+  readonly indoors: string | null;
+  /** The monkey's pose inside the room (room coordinates). */
+  readonly indoorPlayer: { x: number; z: number; yaw: number; speed: number };
+
+  // Map travel
+  /** Zoom the monkey to a safe spot near (x, z) with a whoosh, like the map's "Go there! ⚡".
+   * Returns false when not allowed (chased, watched, carrying loot, busy, indoors). It does not tell the player:
+   * use travelWhy() to get the reason. */
+  travelTo: (x: number, z: number) => boolean;
+  /** The same zoom, but returns null when it starts, or the reason it can't (a short kid-friendly sentence, e.g.
+   * "Your bag is full of loot: walk it home sneakily! 🤫"). Nothing is shown: toast it your own way. */
+  travelWhy?: (x: number, z: number) => string | null;
+  /** Open the big map (closes a talk dialog first). Ignored unless playing or in a dialog. */
+  openMap?: () => void;
+
+  // Events and alarms
+  /** Tell every feature (Feature.onEvent) that something happened, e.g. a medal or a steal of your own. */
+  emit?: (e: GameEvent) => void;
+  /** A feature's own person (a shopkeeper, a golfer…) shouts "MONKEY!" at (x, z): the nearest awake ranger comes
+   * to look there (like a camper's report). Nothing happens at night or outside the camp, where no ranger goes. */
+  alarm?: (x: number, z: number) => void;
+  /** The monkey is stealing from your feature right now (true) or stopped (false). While true, campers and
+   * rangers react exactly as to stealing from a picnic table. Clear it when done (also cleared on caught/reset). */
+  setStealing?: (on: boolean) => void;
+  /** May a feature put a random thing (a treasure mound, a pit, a pickup) at (x, z)? False on the ski piste, golf
+   * greens, the harbour, rivers, roads, trails, the town, doors of rooms and anything a feature's noSpawn() says. */
+  noSpawn?: (x: number, z: number) => boolean;
 
   // Dialogs
   /** Open a talk dialog (pauses the game). Ignored unless playing or already in a dialog. */
@@ -447,8 +677,27 @@ export interface Feature {
   collide?: (o: { x: number; z: number }, r: number, monkey: boolean) => void;
   /** Add banner / pills / map marks / status. */
   hud?: (h: HudExtras) => void;
+  /** Pages for the "My backpack" screen (asked when it opens). */
+  pages?: () => BackpackPage[];
   /** Free anything not given to keep(). */
   dispose?: () => void;
+
+  /** Something happened (see GameEvent). Sent to every feature, the sender too. */
+  onEvent?: (e: GameEvent) => void;
+  /** Return true where random things must not be put (see ctx.noSpawn). Called often: keep it cheap. */
+  noSpawn?: (x: number, z: number) => boolean;
+  /** How much noise is hidden here, 0 (none) … 1 (all): a waterfall, a busy road, music. Footsteps of the
+   * monkey at (x, z) are this much quieter (the strongest feature wins). */
+  quiet?: (x: number, z: number) => number;
+  /** Extra "Things to try" for the backpack checklist. */
+  tries?: TryIdea[];
+
+  /** The monkey went into a room / came out of one. */
+  onEnter?: (id: string) => void;
+  onExit?: (id: string, reason: ExitReason) => void;
+  /** Map travel to (x, z): return false to forbid it (toast why yourself), a new point to move it
+   * (e.g. to the start of your race track), or null to let it be. */
+  travel?: (x: number, z: number) => XZ | false | null;
 }
 
 export type FeatureFactory = (ctx: FeatureContext) => Feature;
