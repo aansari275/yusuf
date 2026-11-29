@@ -4,7 +4,7 @@
 // this file builds the place in 3D, drives the race as a control mode and talks to the player.
 //
 // Coach Rita only deals with campers, so the monkey needs the full disguise (hat + shirt).
-// Kart ownership is kept between games in localStorage (KART_SAVE_KEY) and mirrored into
+// Kart ownership is kept between games in localStorage (saveKey("kart"), in the current save slot) and mirrored into
 // ctx.s.kart / ctx.s.turbo so other code can read it.
 
 import * as THREE from "three";
@@ -139,8 +139,8 @@ export const kart: FeatureFactory = (ctx) => {
   let padTex: THREE.Texture;
   let roadMat: THREE.MeshToonMaterial;
   let lineMat: THREE.MeshToonMaterial;
-  let lampMat: THREE.MeshStandardMaterial;
-  const startLights: THREE.MeshStandardMaterial[] = [];
+  let lampMat: THREE.MeshToonMaterial;
+  const startLights: THREE.MeshToonMaterial[] = [];
   const crowd: THREE.Mesh[] = [];
   const flags: THREE.Mesh[] = [];
   const puffs: { m: THREE.Mesh; life: number; vx: number; vz: number }[] = [];
@@ -506,7 +506,12 @@ export const kart: FeatureFactory = (ctx) => {
     if (practice) {
       // Practice keeps your best lap but doesn't count as a race.
       if (save.bestLap === null || r.bestLap < save.bestLap) save = { ...save, bestLap: r.bestLap };
-    } else save = K.applyResult(save, r);
+    } else {
+      save = K.applyResult(save, r);
+      // A podium place is a medal (Ziggy's "Medal Monkey" job counts it)
+      const medal = r.place === 1 ? "gold" : r.place === 2 ? "silver" : r.place === 3 ? "bronze" : null;
+      if (medal) ctx.emit?.({ type: "medal", id: "kart", medal, by: "kart" });
+    }
     persist();
     const sfx = ctx.sfx;
     [523, 659, 784, 1047, 784, 1047].forEach((f, i) => sfx.tone("triangle", f, f * 1.01, 0.2, 0.12, i * 0.13));
@@ -777,7 +782,7 @@ export const kart: FeatureFactory = (ctx) => {
       }));
       const lineGeo = keep(new THREE.PlaneGeometry(T.width, 1.2));
       lineGeo.rotateX(-Math.PI / 2);
-      const startLine = new THREE.Mesh(lineGeo, keep(new THREE.MeshStandardMaterial({ map: checker, roughness: 0.8 })));
+      const startLine = new THREE.Mesh(lineGeo, keep(new THREE.MeshToonMaterial({ map: checker, gradientMap: toonGradient() })));
       startLine.position.set(T.start.x, 0.045, T.start.z);
       startLine.rotation.y = T.start.heading; // (the plane's long side runs across the road)
       scene.add(startLine);
@@ -866,7 +871,7 @@ export const kart: FeatureFactory = (ctx) => {
       // Coins on the road (one instanced mesh)
       const coinGeo = keep(new THREE.CylinderGeometry(0.34, 0.34, 0.08, 14));
       coinGeo.rotateX(Math.PI / 2);
-      coins = new THREE.InstancedMesh(coinGeo, keep(new THREE.MeshStandardMaterial({ color: 0xffc928, metalness: 0.6, roughness: 0.3, emissive: 0xffa000, emissiveIntensity: 0.35 })), T.coins.length);
+      coins = new THREE.InstancedMesh(coinGeo, keep(new THREE.MeshToonMaterial({ color: 0xffc928, emissive: 0xffa000, emissiveIntensity: 0.35, gradientMap: toonGradient() })), T.coins.length);
       coins.castShadow = true;
       keep(coins);
       scene.add(coins);
@@ -909,7 +914,7 @@ export const kart: FeatureFactory = (ctx) => {
         // Three start lights on top of the arch: red, red, red… green!
         const bulb = keep(new THREE.SphereGeometry(0.26, 10, 8));
         for (let i = 0; i < 3; i++) {
-          const m = keep(new THREE.MeshStandardMaterial({ color: 0x331111, emissive: 0xff2222, emissiveIntensity: 0 }));
+          const m = keep(new THREE.MeshToonMaterial({ color: 0x331111, emissive: 0xff2222, emissiveIntensity: 0, gradientMap: toonGradient() }));
           startLights.push(m);
           const l = new THREE.Mesh(bulb, m);
           const off = (i - 1) * 0.8;
@@ -1010,10 +1015,10 @@ export const kart: FeatureFactory = (ctx) => {
       const flagGeo = keep(new THREE.PlaneGeometry(0.9, 0.55));
       flagGeo.translate(0.45, 0, 0);
       const flagMats = [
-        keep(new THREE.MeshStandardMaterial({ color: 0xe63946, side: THREE.DoubleSide })),
-        keep(new THREE.MeshStandardMaterial({ color: 0xffd23f, side: THREE.DoubleSide })),
-        keep(new THREE.MeshStandardMaterial({ map: checker, side: THREE.DoubleSide })),
-        keep(new THREE.MeshStandardMaterial({ color: 0x3a86ff, side: THREE.DoubleSide })),
+        keep(new THREE.MeshToonMaterial({ color: 0xe63946, side: THREE.DoubleSide, gradientMap: toonGradient() })),
+        keep(new THREE.MeshToonMaterial({ color: 0xffd23f, side: THREE.DoubleSide, gradientMap: toonGradient() })),
+        keep(new THREE.MeshToonMaterial({ map: checker, side: THREE.DoubleSide, gradientMap: toonGradient() })),
+        keep(new THREE.MeshToonMaterial({ color: 0x3a86ff, side: THREE.DoubleSide, gradientMap: toonGradient() })),
       ];
       const flagSpots: [number, number, number][] = [
         [K.GRANDSTAND.x, 4.3, K.GRANDSTAND.z - 6], [K.GRANDSTAND.x, 4.3, K.GRANDSTAND.z - 2],
@@ -1029,7 +1034,7 @@ export const kart: FeatureFactory = (ctx) => {
       });
 
       // Track lights: tall poles whose lamps (and the track) glow at night
-      lampMat = keep(new THREE.MeshStandardMaterial({ color: 0xfff6d5, emissive: 0xfff1b8, emissiveIntensity: 0.1 }));
+      lampMat = keep(new THREE.MeshToonMaterial({ color: 0xfff6d5, emissive: 0xfff1b8, emissiveIntensity: 0.1, gradientMap: toonGradient() }));
       const lampSpots: [number, number][] = [[92.5, 18], [93, -28], [116, 40], [154, 24], [154, -24], [122, -40], [126, 0], [110, -14]];
       const lamps = merged((L) => {
         for (const [x, z] of lampSpots) L.add(GEO.box, 0xffffff, x, 6.2, z, 1.2, 0.35, 0.7);

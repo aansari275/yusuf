@@ -691,8 +691,16 @@ export function buildLane(b: TownBuild) {
 }
 
 /** The lane's marker posts, the Welcome arch and the hedge round the town. */
-export function buildEdges(b: TownBuild) {
+/** The town's edges, in parts so each can be culled on its own (one mesh round the whole town was never culled):
+ * "arch" (the welcome arch, street-name signs and lamps), and the hedges on each side ("hedge-n", "-s", "-w", "-e"). */
+export type EdgePart = "arch" | "hedge-n" | "hedge-s" | "hedge-w" | "hedge-e";
+export const EDGE_PARTS: EdgePart[] = ["arch", "hedge-n", "hedge-s", "hedge-w", "hedge-e"];
+export function buildEdges(b: TownBuild, part: EdgePart = "arch") {
   const S = b.S;
+  if (part !== "arch") {
+    buildHedges(b, part);
+    return;
+  }
   // Welcome arch
   const A = TL.ARCH;
   for (const sx of [-1, 1]) {
@@ -708,24 +716,6 @@ export function buildEdges(b: TownBuild) {
   b.signs.add("Welcome to Maple Town", SIGN.welcome, A.x, 6.95, A.z + 0.47, A.half * 2 - 0.6, SOUTH, false, 1.1);
   for (let k = 0; k < 5; k++) S.add(TG.ball, [0xffd84d, 0xff7aa8, 0x7cc8f0, 0x9ed68c, 0xb48bff][k], A.x - 4 + k * 2, 7.8, A.z, 0.45, 0.45, 0.45);
 
-  // Hedges round the town (gaps for the lane, the street ends and a footpath south)
-  const hedge = (x0: number, x1: number, z0: number, z1: number) => {
-    hedgeRow(S, x0, x1, z0, z1, 0.9);
-    box(b, x0, x1, z0, z1);
-  };
-  const T = TOWN;
-  const zN = 97.6;
-  hedge(T.x0 + 1, -8.5, zN - 0.5, zN + 0.5);
-  hedge(8.5, T.x1 - 1, zN - 0.5, zN + 0.5);
-  for (const sx of [-1, 1]) {
-    const x = sx * (T.x1 - 1.5);
-    hedge(x - 0.5, x + 0.5, zN + 0.5, 124);
-    hedge(x - 0.5, x + 0.5, 136, 166);
-    hedge(x - 0.5, x + 0.5, 178, T.z1 - 2);
-  }
-  hedge(T.x0 + 1, -4, T.z1 - 3, T.z1 - 2);
-  hedge(4, T.x1 - 1, T.z1 - 3, T.z1 - 2);
-
   // Street-name signs at every crossing (one post on the north-west corner, two boards)
   const name = (id: string) => STREETS.find((s) => s.id === id)!.name;
   for (const [cx, cz] of CROSSINGS) {
@@ -740,6 +730,32 @@ export function buildEdges(b: TownBuild) {
     b.signs.add(ns, SIGN.street, x, 2.0, z, 1.9, EAST, true);
   }
   for (const [x, z] of TL.LAMPS) lampPost(b, x, z);
+}
+
+/** Hedges round the town, one side at a time (gaps for the lane, the street ends and a footpath south). */
+function buildHedges(b: TownBuild, part: Exclude<EdgePart, "arch">) {
+  const S = b.S;
+  const hedge = (x0: number, x1: number, z0: number, z1: number) => {
+    hedgeRow(S, x0, x1, z0, z1, 0.9);
+    box(b, x0, x1, z0, z1);
+  };
+  const T = TOWN;
+  const zN = 97.6;
+  if (part === "hedge-n") {
+    hedge(T.x0 + 1, -8.5, zN - 0.5, zN + 0.5);
+    hedge(8.5, T.x1 - 1, zN - 0.5, zN + 0.5);
+  }
+  for (const sx of [-1, 1]) {
+    if (part !== (sx < 0 ? "hedge-w" : "hedge-e")) continue;
+    const x = sx * (T.x1 - 1.5);
+    hedge(x - 0.5, x + 0.5, zN + 0.5, 124);
+    hedge(x - 0.5, x + 0.5, 136, 166);
+    hedge(x - 0.5, x + 0.5, 178, T.z1 - 2);
+  }
+  if (part === "hedge-s") {
+    hedge(T.x0 + 1, -4, T.z1 - 3, T.z1 - 2);
+    hedge(4, T.x1 - 1, T.z1 - 3, T.z1 - 2);
+  }
 }
 
 /** One stall: counter, posts, striped awning, goods, sign. */

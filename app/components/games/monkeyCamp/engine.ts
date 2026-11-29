@@ -6,7 +6,7 @@ import {
   disposeModels, unbake, grill, logSeat, makeBear, makeDuck, makeItem, makeMonkey, makePerson, makeSquirrel, mat, mulberry32,
   picnicTable, pineTree, rock, roundTree, rv, tent,
   ART_UNIFORMS, ShadowCrowd, blobShadow, dirtPatch, flowerClump, glowMaterial, grassTuft, lanternPost, logCabin, shadowFollowers, signPost, storyFern,
-  storyMaterial, storyPath,
+  storyBox, storyMaterial, storyPath,
 } from "./models";
 import type { Monkey, Person } from "./models";
 import {
@@ -428,7 +428,8 @@ function blend3(out: THREE.Color, cols: THREE.Color[], n: number) {
 // ── The engine ──────────────────────────────────────────────────────────────
 
 export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCallbacks, mobile: boolean): Engine {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  // (a stencil buffer: the see-through "ghost" monkey behind scenery uses it)
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", stencil: true });
   // Phones: a lower pixel ratio is the single biggest saving. It drops further if the frame rate stays low.
   let pixelRatio = Math.min(window.devicePixelRatio || 1, mobile ? 1.25 : 2);
   renderer.setPixelRatio(pixelRatio);
@@ -994,7 +995,11 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
 
   // Signs
   // Both faces of a sign are one mesh (one draw call): a front quad and a back quad turned around
-  const signGeo = keep(mergeGeometries([new THREE.PlaneGeometry(3, 0.75), new THREE.PlaneGeometry(3, 0.75).rotateY(Math.PI)])!);
+  // (the two faces sit on either side of a thick wooden plank, so a sign seen edge-on is a board, not a stick)
+  const signGeo = keep(mergeGeometries([
+    new THREE.PlaneGeometry(3, 0.75).translate(0, 0, 0.072),
+    new THREE.PlaneGeometry(3, 0.75).rotateY(Math.PI).translate(0, 0, -0.072),
+  ])!);
   /** Sign boards are drawn unlit (always readable); they are dimmed with the night tint. */
   const signMats: THREE.MeshBasicMaterial[] = [];
   function addSign(text: string, x: number, z: number, ry: number, color: string, high = 0) {
@@ -1006,6 +1011,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     board.position.set(x, y, z);
     board.rotation.y = ry;
     scene.add(board);
+    storyBox(S, 0x7a4a26, x, y, z, 3.16, 0.9, 0.13, ry, 0, 0, 0.04);
     if (!high) {
       signPost(S, x, z, ry, groundHeight(x, z), 1.3);
       circles.push({ x, z, r: 0.2, los: false });
@@ -1024,6 +1030,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       const fx = Math.sin(b.dir);
       const fz = Math.cos(b.dir);
       const faces: [string, number][] = [[`${b.text}  →`, b.dir - Math.PI / 2], [`←  ${b.text}`, b.dir + Math.PI / 2]];
+      // A thick plank between the two faces (an edge-on board still reads as a board)
+      storyBox(S, 0x7a4a26, x + fx * 1.25, y, z + fz * 1.25, 2.4, 0.6, 0.12, b.dir - Math.PI / 2, 0, 0, 0.03);
       for (const [text, ry] of faces) {
         const m = keep(new THREE.MeshBasicMaterial({ map: keep(labelTex(text, b.color, "#fff8e1", 512, 112)) }));
         signMats.push(m);
@@ -1031,7 +1039,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         // Each face sits a hair in front of the other, so they don't flicker
         const nx = Math.sin(ry);
         const nz = Math.cos(ry);
-        board.position.set(x + fx * 1.25 + nx * 0.02, y, z + fz * 1.25 + nz * 0.02);
+        board.position.set(x + fx * 1.25 + nx * 0.065, y, z + fz * 1.25 + nz * 0.065);
         board.rotation.y = ry;
         scene.add(board);
       }
@@ -1043,7 +1051,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   ];
 
   addSign("Sasquatch's Home", TREEHOUSE.x + 3.2, TREEHOUSE.z + 3.1, 0.9, "#7a4a26");
-  addSign("Hazel's Tree Shop", TREE_SHOP.x, TREE_SHOP.z + TREE_SHOP.r + 0.5, 0, "#3f9b5b", 4.9);
+  addSign("Hazel's Tree Shop", TREE_SHOP.x, TREE_SHOP.z + TREE_SHOP.r + 0.5, 0, "#3f9b5b", 5.7);
   addSign("Ranger Station", STATION.x - 6, STATION.z + 5.5, 0.2, "#3d5129");
   addSign("Bear Cave", 46, -41, -0.8, "#5a3a20");
 
@@ -1235,6 +1243,44 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   const monkey: Monkey = makeMonkey();
   bake(monkey.root);
   scene.add(monkey.root);
+  // A soft see-through monkey drawn only where something is in front of him (a tall pine, a tent, the shop tree),
+  // so a child never loses Sasquatch behind the scenery. Each part's ghost rides along as its child.
+  // How: the real monkey is drawn last of the solid things and marks its visible pixels in the stencil buffer;
+  // the ghost draws only where it is behind something (GreaterDepth) AND the real monkey is not showing (stencil),
+  // so it never tints the monkey himself where an arm passes behind his body.
+  const ghostMat = keep(new THREE.MeshBasicMaterial({
+    color: 0xffe2a8, transparent: true, opacity: 0.42, depthWrite: false, depthFunc: THREE.GreaterDepth, fog: false,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
+  }));
+  const ghosts: THREE.Mesh[] = [];
+  {
+    const parts: THREE.Mesh[] = [];
+    monkey.root.traverse((o) => {
+      if (o instanceof THREE.Mesh) parts.push(o);
+    });
+    const own = new Map<THREE.Material, THREE.Material>();
+    for (const m of parts) {
+      // his own copy of each material (the shared ones also draw everyone else), writing 1 where he shows
+      const src = m.material as THREE.Material;
+      let mm = own.get(src);
+      if (!mm) {
+        mm = keep(src.clone());
+        mm.stencilWrite = true;
+        mm.stencilRef = 1;
+        mm.stencilFunc = THREE.AlwaysStencilFunc;
+        mm.stencilZPass = THREE.ReplaceStencilOp;
+        own.set(src, mm);
+      }
+      m.material = mm;
+      m.renderOrder = 4;
+      const gm = new THREE.Mesh(m.geometry, ghostMat);
+      gm.renderOrder = 5;
+      gm.frustumCulled = false;
+      m.add(gm);
+      ghosts.push(gm);
+    }
+  }
 
   // View cones: a soft fan that fades out towards its far edge (so it reads as "where they look", not a wall)
   const coneTex = keep(canvasTex(128, 128, (g) => {
@@ -1451,11 +1497,12 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   }
 
   function placeAtHome() {
-    M.x = HOME.x + 1;
-    M.z = HOME.z + 1;
+    // (a few steps out from the ladder, so the high camera is not right on top of the tree house)
+    M.x = HOME.x + 3.5;
+    M.z = HOME.z + 2;
     M.y = 0;
-    M.yaw = 0.85;
-    camYaw = 0.85;
+    M.yaw = 0.75;
+    camYaw = 0.75;
     stealing = null;
     swimming = false;
   }
@@ -1697,7 +1744,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     buzz(200);
     toast(
       reason === "ranger"
-        ? "🚓 Caught by a ranger! They took back everything in your bag."
+        ? "🚓 Caught by a ranger! They took back the stolen things in your bag."
         : "😵 Sasquatch fainted from hunger! Steal food to eat.",
       "bad",
     );
@@ -2326,6 +2373,7 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     const slip = has(s, "slippers");
     const cp = camera.position;
     const risky = !!stealing || featureStealing || carryingLoot(s);
+    const learnCones = s.day <= 1;
     for (const n of npcs) {
       const asleep = n.state === "sleep";
       const far = phase !== "menu" && (n.x - cp.x) ** 2 + (n.z - cp.z) ** 2 > NPC_DRAW * NPC_DRAW && n.state !== "chase";
@@ -2350,7 +2398,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
       n.cone.visible = playing && !indoor && near && n.state !== "cool" && n.state !== "return" && !chasing && n.state !== "report";
       if (n.kind === "ranger") n.coneMat.color.setRGB(1, 0.78 - n.sus * 0.6, 0.3 - n.sus * 0.2);
       else n.coneMat.color.setRGB(1, 0.97 - n.sus * 0.72, 0.6 - n.sus * 0.45);
-      n.coneMat.opacity = (fooled && n.kind === "camper") ? 0.06 : (risky ? 0.2 : sneaking ? 0.12 : 0.07) + n.sus * 0.35;
+      // (on Day 1 they are a little clearer, so a new player learns "that's where they look" before the first steal)
+      n.coneMat.opacity = (fooled && n.kind === "camper") ? 0.06 : (risky ? 0.22 : sneaking ? 0.14 : learnCones ? 0.15 : 0.09) + n.sus * 0.35;
       const curious = n.curious > 0 && n.sus < 0.05;
       const showMark = playing && (alarmed || chasing || n.sus > 0.05 || curious);
       n.marker.visible = showMark;
@@ -2388,6 +2437,9 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     monkey.sack.visible = sackOn;
     if (sackOn) monkey.sack.scale.setScalar(0.6 + s.bag.length * 0.12);
     monkey.root.visible = pose !== "hidden" && !(M.invuln > 0 && Math.floor(time * 10) % 2 === 0);
+    // (only on foot outdoors: in a car, kart or canoe the body around him would show him through the doors)
+    const ghostOn = playing && !indoor && !mode;
+    if (ghosts[0].visible !== ghostOn) for (const gm of ghosts) gm.visible = ghostOn;
 
     // Giver markers
     markerTimer -= dt;
@@ -2968,6 +3020,40 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
   ro.observe(mount);
   resize();
 
+  // ── Fog cull: a small thing wholly past the fog is drawn in plain fog colour, so it is not drawn at all; a tiny
+  // thing far away (a few pixels) is not drawn either ──
+  // (from the top of the ski hill the camera looks over the whole world: ~550 draw calls, nearly all fog).
+  // It works on layers, not .visible, so it never fights the features' own show/hide. Big things (ground tiles,
+  // mountains) and things the fog doesn't touch (glows, the sky) are left alone.
+  const FOG_CULL_R = 30;
+  let fogCullT = 0;
+  const fcFwd = new THREE.Vector3();
+  const fcSph = new THREE.Sphere();
+  const fcTmp = new THREE.Vector3();
+  function fogCull(dt: number) {
+    fogCullT -= dt;
+    if (fogCullT > 0) return;
+    fogCullT = 0.2;
+    camera.getWorldDirection(fcFwd);
+    const cam = camera.position;
+    const lim = fog.far;
+    scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!(m.isMesh || (o as THREE.Sprite).isSprite || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) return;
+      const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.Material & { fog?: boolean };
+      let hide = false;
+      if (m.geometry && o.frustumCulled && mat?.fog !== false && !(m as unknown as THREE.InstancedMesh).isInstancedMesh) {
+        if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+        fcSph.copy(m.geometry.boundingSphere!).applyMatrix4(o.matrixWorld);
+        const r = fcSph.radius;
+        fcTmp.copy(fcSph.center).sub(cam);
+        // past the fog, or small and far enough to be a few pixels (a person at 150 m, a sign board at 170 m)
+        hide = r < FOG_CULL_R && (fcTmp.dot(fcFwd) - r > lim || (r < 6 && fcTmp.length() > 90 + 50 * r));
+      }
+      if (hide !== (o.layers.mask === 2)) o.layers.set(hide ? 1 : 0);
+    });
+  }
+
   reset([]);
   applyLight();
   let last = performance.now();
@@ -2980,7 +3066,10 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
     last = now;
     update(dt);
     if (indoor) renderer.render(interiors.scene, interiors.camera);
-    else renderer.render(scene, camera);
+    else {
+      fogCull(dt);
+      renderer.render(scene, camera);
+    }
     if (adaptive && phase === "playing" && raw < 1) {
       slowT = raw > 1 / 28 ? slowT + raw : Math.max(0, slowT - raw * 0.5);
       if (slowT > 3 && pixelRatio > 1) {
@@ -3331,6 +3420,8 @@ export function createEngine(mount: HTMLElement, input: InputState, cb: EngineCa
         pushHud();
       },
       emit: (e: GameEvent) => emit(e),
+      /** Every place on the map (label, x, z, go), to find things in play-tests. */
+      places: () => mapInfo.places.map((p) => ({ emoji: p.emoji, label: p.label, x: p.x, z: p.z, go: p.go })),
       noSpawn: (x: number, z: number) => noSpawn(x, z),
       look: () => ({ ...wLook, hemi: hemi.intensity, sun: sun.intensity, fogNear: fog.near, fogFar: fog.far }),
       lives(n: number) {

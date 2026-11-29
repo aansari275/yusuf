@@ -389,7 +389,7 @@ export function sell(s: GameState, i: number): number {
 // ── Hazel buys camper stuff and treasure, but not fish ────────────────────────
 
 /** What Hazel says about fish. Fish (ITEMS still has their prices) go to the fish buyer instead. */
-export const HAZEL_NO_FISH = "I don't sell fish, partner! Take them to a fisher person 🐟";
+export const HAZEL_NO_FISH = "I don't buy fish, partner! Take them to Fisher Fran by the lake 🐟";
 
 /** Will Hazel buy this? Fish no (the old boot is not a fish, she'll take it); food no; anything with a price yes. */
 export const hazelBuys = (k: ItemKind) => ITEMS[k].price > 0 && !(isFish(k) && k !== "boot");
@@ -423,17 +423,22 @@ export function buy(s: GameState, id: ClothesId): BuyResult {
   return "ok";
 }
 
+/** How fast the tummy empties (per second) while moving / standing still. A full tummy lasts about 2½ minutes
+ * of running about (was 100 s: young players fainted mid-fishing far too often). */
+export const HUNGER_RATE = { moving: 0.65, still: 0.4 };
+
 /** Hunger goes down over time. Returns true when it hits zero (Sasquatch faints). */
 export function tickHunger(s: GameState, dt: number, moving: boolean): boolean {
   if (s.hunger <= 0) return false;
-  s.hunger = Math.max(0, s.hunger - dt * (moving ? 1.0 : 0.6));
+  s.hunger = Math.max(0, s.hunger - dt * (moving ? HUNGER_RATE.moving : HUNGER_RATE.still));
   return s.hunger <= 0;
 }
 
-/** Caught by a ranger (or fainted): the rangers take your loot back. */
+/** Caught by a ranger (or fainted): the rangers take the stolen things back. Fish and treasure you found are
+ * yours, so they stay in the bag (losing a whole morning's fishing felt unfair to young players). */
 export function loseLife(s: GameState) {
   s.lives = Math.max(0, s.lives - 1);
-  s.bag = [];
+  s.bag = s.bag.filter((k) => isFound(k));
   s.hunger = Math.max(s.hunger, 60);
 }
 
@@ -667,7 +672,7 @@ export function travelBlock(t: TravelCheck): string | null {
   if (t.indoors) return "Go outside first 🚪";
   if (t.chased || t.watched || t.alarmed) return "You can't zoom away while someone is watching! Hide first 🌿";
   if (t.busy) return "Finish what you're doing first, then zoom! ⚡";
-  if (t.loot) return "Your bag is full of loot: walk it home sneakily! 🤫";
+  if (t.loot) return "No zooming with stolen loot! Eat it, sell it at Hazel's, or walk 🤫";
   return null;
 }
 

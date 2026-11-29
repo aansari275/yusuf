@@ -22,8 +22,7 @@ import { HOME, KART_VALLEY, TOWN, TOWN_ROAD, VALLEY_ROAD, saveKey } from "../lay
 import { nearFarZone } from "../farZones";
 import {
   ROCK, SHORE, WATER, WATER_DEEP, WATER_SHALLOW, flowerClump, grassTuft, storyFern, lilyPad, mat, mulberry32, reed, signPost, storyBirch, storyBox,
-  storyBush, storyDeadTree, storyPine, storyRock, storyShapes, storyTerrainMaterial, storyTree, storyWater,
-} from "../models";
+  storyBush, storyDeadTree, storyPine, storyRock, storyShapes, storyTerrainMaterial, storyTree, storyWater, toonGradient } from "../models";
 import type { ArtSink } from "../models";
 import * as W from "../wildernessLogic";
 import type { Landmark, ScatterItem, WildSave } from "../wildernessLogic";
@@ -543,7 +542,7 @@ export const wilderness: FeatureFactory = (ctx) => {
   const picked = new Set<string>();
 
   let material: THREE.MeshToonMaterial;
-  let signMat: THREE.MeshStandardMaterial;
+  let signMat: THREE.MeshToonMaterial;
   let signGeo: THREE.PlaneGeometry;
   let root: THREE.Group;
 
@@ -1065,7 +1064,11 @@ export const wilderness: FeatureFactory = (ctx) => {
   function explore() {
     const M = ctx.player;
     const got = W.explore(save, M.x, M.z);
-    if (W.campDistance(M.x, M.z) > 4 && !save.intro) {
+    // (Maple Town, its lane and the kart valley are not "the wild": no welcome there)
+    const civil =
+      (M.x > TOWN.x0 - 10 && M.x < TOWN.x1 + 10 && M.z > TOWN_ROAD.z0 - 6 && M.z < TOWN.z1 + 10) ||
+      (M.x > KART_VALLEY.x0 - 30 && M.x < KART_VALLEY.x1 + 6 && M.z > KART_VALLEY.z0 - 6 && M.z < KART_VALLEY.z1 + 6);
+    if (W.campDistance(M.x, M.z) > 4 && !save.intro && !civil) {
       save.intro = true;
       saveDirty = true;
       ctx.toast("🌲 Welcome to the wild! Rangers never leave the camp, so nobody can catch you out here. Pick berries 🫐 when you get hungry.", "good");
@@ -1104,7 +1107,7 @@ export const wilderness: FeatureFactory = (ctx) => {
       kit.world.setCameraFar(ctx.mobile ? 560 : 860);
       material = kit.keep(storyTerrainMaterial());
       const st = kit.keep(kit.labelTex("You are far from home! 🏠", "#7a4a26", "#fff8e1"));
-      signMat = kit.keep(new THREE.MeshStandardMaterial({ map: st, roughness: 0.9 }));
+      signMat = kit.keep(new THREE.MeshToonMaterial({ map: st, gradientMap: toonGradient() }));
       signGeo = kit.keep(new THREE.PlaneGeometry(3, 0.75));
       root = new THREE.Group();
       root.name = "wilderness";
@@ -1116,7 +1119,7 @@ export const wilderness: FeatureFactory = (ctx) => {
       birdPos = new THREE.BufferAttribute(new Float32Array(BIRDS * 18), 3);
       birdPos.setUsage(THREE.DynamicDrawUsage);
       birdGeo.setAttribute("position", birdPos);
-      birds = new THREE.Mesh(birdGeo, kit.keep(new THREE.MeshStandardMaterial({ color: 0x2b2b30, side: THREE.DoubleSide, roughness: 1 })));
+      birds = new THREE.Mesh(birdGeo, kit.keep(new THREE.MeshToonMaterial({ color: 0x2b2b30, side: THREE.DoubleSide, gradientMap: toonGradient() })));
       birds.frustumCulled = false;
       birds.visible = false;
       kit.scene.add(birds);

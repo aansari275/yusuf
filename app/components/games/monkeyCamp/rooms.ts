@@ -51,21 +51,22 @@ export function buildTreeHouseOutside(k: OutsideKit) {
     A(G.ball, 0x6b3e1e, x + Math.sin(a) * 0.85, 0.15, z + Math.cos(a) * 0.85, 0.8, 0.4, 0.5, a);
   }
   // Platform with a little fence
-  A(G.cyl, 0x9a6233, x, 2.75, z, 4.2, 0.22, 4.2);
+  // (kept small: the high storybook camera passes right over it when the monkey starts the day at home)
+  A(G.cyl, 0x9a6233, x, 2.75, z, 3.5, 0.22, 3.5);
   for (let i = 0; i < 14; i++) {
     const a = (i / 14) * Math.PI * 2;
     if (Math.abs(Math.atan2(Math.sin(a), Math.cos(a)) - Math.PI / 2) < 0.4) continue; // gap for the ladder (+x)
-    A(G.cyl, 0xc28a4a, x + Math.sin(a) * 1.95, 3.1, z + Math.cos(a) * 1.95, 0.1, 0.6, 0.1);
+    A(G.cyl, 0xc28a4a, x + Math.sin(a) * 1.66, 3.1, z + Math.cos(a) * 1.66, 0.1, 0.6, 0.1);
   }
   // Cabin
-  A(G.rbox, 0xf0b45a, x - 0.2, 3.75, z, 2.3, 1.8, 2.1);
-  A(G.cone, 0xe04b3a, x - 0.2, 5.25, z, 3.1, 1.3, 3.1);
+  A(G.rbox, 0xf0b45a, x - 0.2, 3.75, z, 2.1, 1.8, 1.9);
+  A(G.cone, 0xe04b3a, x - 0.2, 5.25, z, 2.9, 1.3, 2.9);
   A(G.ball, 0xffd93d, x - 0.2, 5.95, z, 0.28, 0.28, 0.28);
   // Door (+x side) with a round window, and a round window at the front (+z)
-  A(G.rbox, 0x7a3f1c, x + 0.97, 3.45, z, 0.12, 1.25, 0.8);
-  A(G.ball, 0xffd93d, x + 1.04, 3.45, z + 0.25, 0.1, 0.1, 0.1);
-  A(G.ring, 0x7a3f1c, x - 0.2, 3.95, z + 1.06, 0.8, 0.8, 0.8);
-  A(G.cyl, 0xbfe3f5, x - 0.2, 3.95, z + 1.05, 0.7, 0.04, 0.7, 0, Math.PI / 2);
+  A(G.rbox, 0x7a3f1c, x + 0.87, 3.45, z, 0.12, 1.25, 0.8);
+  A(G.ball, 0xffd93d, x + 0.94, 3.45, z + 0.25, 0.1, 0.1, 0.1);
+  A(G.ring, 0x7a3f1c, x - 0.2, 3.95, z + 0.96, 0.8, 0.8, 0.8);
+  A(G.cyl, 0xbfe3f5, x - 0.2, 3.95, z + 0.95, 0.7, 0.04, 0.7, 0, Math.PI / 2);
   // Leafy canopy above and behind
   const puff = storyShapes.puff();
   A(puff, 0x5bb349, x - 0.9, 6.4, z - 0.7, 3.2, 2.4, 3.2);
@@ -74,11 +75,11 @@ export function buildTreeHouseOutside(k: OutsideKit) {
   // Banana bunch hanging from the roof
   for (let i = 0; i < 4; i++) A(G.ball, 0xffe135, x + 0.9, 4.45 - i * 0.08, z - 0.8 + i * 0.14, 0.14, 0.42, 0.14, 0, 0.4);
   // Ladder up to the platform
-  for (const s of [-1, 1]) A(G.cyl, 0x8a5a33, x + 2.15, 1.4, z + s * 0.38, 0.1, 2.95, 0.1, 0, 0, 0.17);
-  for (let i = 0; i < 6; i++) A(G.cyl, 0xc28a4a, x + 2.38 - i * 0.085, 0.3 + i * 0.47, z, 0.07, 0.8, 0.07, 0, Math.PI / 2);
+  for (const s of [-1, 1]) A(G.cyl, 0x8a5a33, x + 1.95, 1.4, z + s * 0.38, 0.1, 2.95, 0.1, 0, 0, 0.17);
+  for (let i = 0; i < 6; i++) A(G.cyl, 0xc28a4a, x + 2.18 - i * 0.085, 0.3 + i * 0.47, z, 0.07, 0.8, 0.07, 0, Math.PI / 2);
   k.addCircle({ x, z, r: 1.0, los: true });
-  k.addCircle({ x: x + 2.3, z, r: 0.3, los: false });
-  glowBall(k, x + 1.0, 4.35, z - 0.55, 0.16, 0xffc35a);
+  k.addCircle({ x: x + 2.1, z, r: 0.3, los: false });
+  glowBall(k, x + 0.9, 4.35, z - 0.55, 0.16, 0xffc35a);
 }
 
 /** Hazel's shop inside a big old hollow tree: round door, a little window, a hanging acorn sign and a lantern. */

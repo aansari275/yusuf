@@ -152,7 +152,7 @@ function readSlot(n: number): SlotInfo {
   }
   let kart = false;
   try {
-    kart = !!JSON.parse(get("kart") || "null")?.owned;
+    kart = JSON.parse(get("kart") || "null")?.kart === true;
   } catch {
     /* ignore */
   }
@@ -198,6 +198,8 @@ export default function MonkeyCamp3D() {
   const [fadeOn, setFadeOn] = useState(false);
   const [landscape, setLandscape] = useState(true);
   const [narrow, setNarrow] = useState(false);
+  /** A phone held sideways (or any short screen): pop-ups put their tabs down the side instead of along the top. */
+  const [short, setShort] = useState(false);
   const [mapSel, setMapSel] = useState<MapSel | null>(null);
   const [sleepText, setSleepText] = useState<string | null>(null);
   const [sleepOn, setSleepOn] = useState(false);
@@ -250,6 +252,7 @@ export default function MonkeyCamp3D() {
     const onSize = () => {
       setLandscape(window.innerWidth > window.innerHeight);
       setNarrow(window.innerWidth < 640);
+      setShort(window.innerHeight < 500 && window.innerWidth > window.innerHeight);
     };
     onSize();
     window.addEventListener("resize", onSize);
@@ -727,10 +730,10 @@ export default function MonkeyCamp3D() {
   // ── The skin: dark glassy panels, warm amber accents, white round buttons ──
   const panel = "bg-[#1b1830]/70 backdrop-blur-sm border border-white/15 shadow-lg text-white";
   const pill = `font-mc-ui font-extrabold ${panel} rounded-full px-2.5 sm:px-3 py-1 text-sm whitespace-nowrap`;
-  const iconBtn = `font-mc-ui ${panel} rounded-full w-10 h-10 text-xl flex items-center justify-center shrink-0 active:scale-95 transition-transform`;
+  const iconBtn = `font-mc-ui ${panel} rounded-full w-11 h-11 text-xl flex items-center justify-center shrink-0 active:scale-95 transition-transform`;
   const bigBtn = "select-none touch-none rounded-full font-mc-ui font-extrabold shadow-lg active:scale-95 transition-transform";
-  const yellowBtn = "font-mc-ui font-extrabold text-ink bg-[#FFC94D] rounded-full px-5 py-2 shadow hover:scale-105 transition-transform";
-  const whiteBtn = "font-mc-ui font-extrabold text-ink bg-white rounded-full px-5 py-2 shadow hover:scale-105 transition-transform";
+  const yellowBtn = "font-mc-ui font-extrabold text-ink bg-[#FFC94D] rounded-full px-5 py-2.5 shadow hover:scale-105 transition-transform";
+  const whiteBtn = "font-mc-ui font-extrabold text-ink bg-white rounded-full px-5 py-2.5 shadow hover:scale-105 transition-transform";
 
   if (!webglOk) {
     return (
@@ -796,11 +799,12 @@ export default function MonkeyCamp3D() {
   const statusPill = hud.inside
     ? { text: `${hud.inside.emoji} ${hud.inside.title}`, cls: STATUS.inside!.cls }
     : hud.status === "chased" || !hud.statusText ? STATUS[hud.status] : { text: hud.statusText, cls: "bg-[#0284c7]/90 text-white" };
-  // The minimap: bottom-centre on a phone held sideways (the corners hold the joystick and buttons), else top-right
-  const miniBottom = touch && landscape;
-  const miniSize = miniBottom ? 96 : narrow ? 88 : 140;
+  // The minimap: top-right. On a phone held sideways it sits in the very corner with the round buttons beside it
+  // (the bottom of the screen belongs to the joystick, the action buttons and the path ahead of the monkey).
+  const miniCorner = touch && landscape;
+  const miniSize = miniCorner ? 96 : narrow ? 88 : 140;
   const showMini = !hud.inside && !hud.banner && !hud.busy && !dialog && !showMap && !pack && !!engineRef.current;
-  const jobsTop = !miniBottom && showMini ? 56 + miniSize + 8 : 56;
+  const jobsTop = showMini ? (miniCorner ? 8 + miniSize + 6 : 60 + miniSize + 8) : 60;
   const overlayOpen = !!dialog || showMap || !!pack;
   const prompt = hud.prompt ? splitPrompt(hud.prompt) : null;
   const touchLand = touch && landscape;
@@ -865,12 +869,13 @@ export default function MonkeyCamp3D() {
                   </span>
                 </div>
               </div>
-              {nextTry && !tipsOff && !hud.banner && !hud.statusText && (
-                <div className="flex items-stretch max-w-[14.5rem] sm:max-w-[17rem] pointer-events-auto" onPointerDown={stop}>
+              {/* (not in a tense moment: someone watching or a chase has the screen) */}
+              {nextTry && !tipsOff && !hud.banner && !hud.statusText && hud.status !== "chased" && hud.status !== "seen" && (
+                <div className={`flex items-stretch pointer-events-auto ${touchLand ? "max-w-[14.5rem]" : "max-w-[14.5rem] sm:max-w-[17rem]"}`} onPointerDown={stop}>
                   <button
                     type="button"
                     onClick={() => openPack("try")}
-                    className="font-mc-ui font-bold text-left text-ink bg-paper/95 rounded-l-xl pl-2 pr-1.5 py-1 text-xs leading-tight shadow border-2 border-r-0 border-[#FFC94D]"
+                    className="font-mc-ui font-bold text-left text-ink bg-paper/95 rounded-l-xl pl-2 pr-1.5 py-1 min-h-[44px] text-xs leading-tight shadow border-2 border-r-0 border-[#FFC94D]"
                   >
                     <span className="text-[10px] uppercase tracking-wide text-ink-soft block font-extrabold">Try this · {tried.filter((id) => tries.some((t) => t.id === id)).length}/{tries.length}</span>
                     {nextTry.emoji} {nextTry.text}
@@ -879,7 +884,7 @@ export default function MonkeyCamp3D() {
                     type="button"
                     aria-label="Hide tips"
                     onClick={() => setTips(true)}
-                    className="font-mc-ui text-ink-soft bg-paper/95 rounded-r-xl px-1.5 text-xs shadow border-2 border-l-0 border-[#FFC94D]"
+                    className="font-mc-ui text-ink-soft bg-paper/95 rounded-r-xl w-11 shrink-0 text-sm shadow border-2 border-l-0 border-[#FFC94D]"
                   >
                     ✕
                   </button>
@@ -887,8 +892,12 @@ export default function MonkeyCamp3D() {
               )}
             </div>
 
-            {/* Top right: backpack, map, sound */}
-            <div className={`absolute top-2 right-2 flex gap-1.5 pointer-events-auto ${overlayOpen ? "hidden" : ""}`} onPointerDown={stop}>
+            {/* Top right: backpack, map, sound (left of the minimap on a phone held sideways) */}
+            <div
+              className={`absolute top-2 flex gap-1.5 pointer-events-auto ${overlayOpen ? "hidden" : ""}`}
+              style={{ right: miniCorner && showMini ? 8 + miniSize + 6 : 8 }}
+              onPointerDown={stop}
+            >
               <button type="button" aria-label="My backpack" onClick={() => openPack()} className={iconBtn}>🎒</button>
               {!showMini && <button type="button" aria-label="Map" onClick={() => openMap()} className={iconBtn}>🗺️</button>}
               <button type="button" aria-label={muted ? "Sound on" : "Sound off"} onClick={toggleMute} className={iconBtn}>
@@ -899,7 +908,7 @@ export default function MonkeyCamp3D() {
             {/* Top centre: who sees / hears you, the banner, status and toasts */}
             <div
               className={`pointer-events-none absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 ${
-                touchLand ? "top-2 w-[min(60%,20rem)]" : narrow ? "top-[8.25rem] w-[min(92%,22rem)]" : "top-14 w-[min(60%,24rem)]"
+                touchLand ? "top-2 w-[min(44%,20rem)]" : narrow ? "top-[8.25rem] w-[min(92%,22rem)]" : "top-14 w-[min(60%,24rem)]"
               } ${overlayOpen ? "hidden" : ""}`}
             >
               {(hud.seen > 0 || hud.heard > 0) && <Senses seen={hud.seen} seenBy={hud.seenBy} heard={hud.heard} chased={hud.status === "chased"} />}
@@ -923,10 +932,11 @@ export default function MonkeyCamp3D() {
                   {hud.extra.slice(0, MAX_PILLS).map((p, i) => <span key={i} className={`${pill} text-xs`}>{p}</span>)}
                 </div>
               )}
-              {toasts.map((t) => (
+              {/* (a phone held sideways shows the newest two, smaller, so the monkey below the middle stays in view) */}
+              {(touchLand ? toasts.slice(-2) : toasts).map((t) => (
                 <div
                   key={t.id}
-                  className={`font-mc-ui font-bold text-sm text-center rounded-xl px-3 py-1.5 shadow-lg ${
+                  className={`font-mc-ui font-bold text-center rounded-xl shadow-lg ${touchLand ? "text-xs leading-snug px-2.5 py-1" : "text-sm px-3 py-1.5"} ${
                     t.tone === "good" ? "bg-emerald-50/95 text-emerald-900" : t.tone === "bad" ? "bg-red-50/95 text-red-900" : "bg-white/95 text-ink"
                   }`}
                 >
@@ -955,8 +965,8 @@ export default function MonkeyCamp3D() {
             {/* Minimap (tap it for the big map) */}
             {showMini && engineRef.current && (
               <div
-                className={`absolute pointer-events-auto ${miniBottom ? "bottom-2 left-1/2 -translate-x-1/2" : "right-2"}`}
-                style={miniBottom ? undefined : { top: 56 }}
+                className="absolute pointer-events-auto right-2"
+                style={{ top: miniCorner ? 8 : 60 }}
                 onPointerDown={stop}
               >
                 <MiniMap
@@ -972,10 +982,10 @@ export default function MonkeyCamp3D() {
               </div>
             )}
 
-            {/* Bag */}
-            {!overlayOpen && (
+            {/* Bag (not while driving, racing, skiing…: a mode hides Eat, and the bag goes with it) */}
+            {!overlayOpen && !hud.hide.includes("eat") && (
               <div className={`absolute ${touch ? (landscape ? "bottom-[9.5rem] left-3" : "bottom-40 left-3") : "bottom-3 left-3"} pointer-events-auto`} onPointerDown={stop}>
-                <button type="button" onClick={() => openPack("bag")} aria-label="Open my bag" className={`${pill} flex items-center gap-1`}>
+                <button type="button" onClick={() => openPack("bag")} aria-label="Open my bag" className={`${pill} flex items-center gap-1 ${touch ? "min-h-[44px]" : ""}`}>
                   <span className="mr-0.5">{hud.bagMax > 4 ? "🎒" : "👝"}</span>
                   {Array.from({ length: hud.bagMax }, (_, i) => (
                     <span key={i} className={`${touch && hud.bagMax > 7 ? "w-5 h-5 text-sm" : "w-6 h-6 text-base"} rounded-md bg-white/15 flex items-center justify-center`}>
@@ -1041,7 +1051,7 @@ export default function MonkeyCamp3D() {
                   <div className="absolute bottom-4 right-4 flex items-end gap-2" onPointerDown={stop}>
                     {!dialog && (
                       <div className="flex flex-col gap-2">
-                        {!hud.hide.includes("sneak") && (
+                        {!hud.hide.includes("sneak") && !hud.inside && (
                           <button
                             type="button"
                             onClick={toggleSneak}
@@ -1118,6 +1128,7 @@ export default function MonkeyCamp3D() {
           <Overlay
             onPointerDown={stop}
             wide
+            xwide={short}
             footer={
               <div className="flex justify-center">
                 <button type="button" className={whiteBtn} onClick={closeDialog}>Leave shop 👋</button>
@@ -1135,7 +1146,7 @@ export default function MonkeyCamp3D() {
                   key={t}
                   type="button"
                   onClick={() => setShopTab(t)}
-                  className={`flex-1 font-mc-ui font-extrabold rounded-full py-1.5 ${shopTab === t ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
+                  className={`flex-1 font-mc-ui font-extrabold rounded-full py-2.5 ${shopTab === t ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
                 >
                   {t === "sell" ? "Sell stuff 💰" : "Buy things 👕"}
                 </button>
@@ -1149,7 +1160,7 @@ export default function MonkeyCamp3D() {
                 {hud.bag.some((k) => isFish(k) && !hazelBuys(k)) && (
                   <p className="font-mc-talk text-sm text-ink bg-[#e0f2fe] rounded-xl px-3 py-1.5 mb-2 text-center">🐿️ &quot;{HAZEL_NO_FISH}&quot;</p>
                 )}
-                <div className="grid grid-cols-2 gap-2">
+                <div className={`grid gap-2 ${short ? "grid-cols-3" : "grid-cols-2"}`}>
                   {hud.bag.map((k, i) => {
                     const info = ITEMS[k];
                     const wanted = wantedItems(g).includes(k);
@@ -1185,7 +1196,7 @@ export default function MonkeyCamp3D() {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+              <div className={`grid gap-2 mt-2 ${short ? "grid-cols-3" : "grid-cols-1 sm:grid-cols-2"}`}>
                 {[
                   ...SHOP.map((c) => ({ ...c, owned: owns(g, c.id), buy: () => engineRef.current?.buy(c.id) })),
                   ...extras.map((x) => ({ ...x, owned: x.owned(), buy: () => engineRef.current?.buyExtra(x.id) })),
@@ -1213,35 +1224,38 @@ export default function MonkeyCamp3D() {
         )}
 
         {/* My backpack: bag, clothes, map, guides, badges, things to try, settings */}
-        {playing && pack && g && (
+        {playing && pack && g && (() => {
+          // The tabs wrap onto a second row (never a sideways scroll); on a phone held sideways they go down the left side
+          const tabs = ([
+            ["bag", "🎒 Bag"], ["clothes", "👕 Clothes"], ["map", "🗺️ Map"],
+            ...(g.rod ? [["fish", "📖 Fishing"]] : []),
+            ...pages.map((p) => [`page:${p.id}`, p.tab]),
+            ["badges", "🏅 Badges"], ["try", "📋 Try"], ["settings", "⚙️ Settings"],
+          ] as [string, string][]).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => (id === "map" ? openMap() : setPack(id as PackTab))}
+              className={`shrink-0 font-mc-ui font-extrabold text-sm rounded-full px-3 ${touch ? "min-h-[44px]" : "py-1"} ${short ? "text-left w-full" : ""} ${pack === id ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
+            >
+              {label}
+            </button>
+          ));
+          return (
           <Overlay
             onPointerDown={stop}
             wide
-            header={
-              <div className="flex items-center gap-2">
-                <h3 className="font-mc-title text-2xl text-ink tracking-wide shrink-0">🎒 My backpack</h3>
-                <div className="flex gap-1 overflow-x-auto min-[900px]:flex-wrap overscroll-contain flex-1 min-w-0 py-0.5 [scrollbar-width:none]">
-                  {([
-                    ["bag", "🎒 Bag"], ["clothes", "👕 Clothes"], ["map", "🗺️ Map"],
-                    ...(g.rod ? [["fish", "📖 Fishing"]] : []),
-                    ...pages.map((p) => [`page:${p.id}`, p.tab]),
-                    ["badges", "🏅 Badges"], ["try", "📋 Try"], ["settings", "⚙️ Settings"],
-                  ] as [string, string][]).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => (id === "map" ? openMap() : setPack(id as PackTab))}
-                      className={`shrink-0 font-mc-ui font-extrabold text-sm rounded-full px-3 py-1 ${pack === id ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+            xwide={short}
+            side={short ? <>{tabs}</> : undefined}
+            header={short ? undefined : (
+              <div className="flex flex-col min-[700px]:flex-row min-[700px]:items-center gap-x-2 gap-y-1">
+                <h3 className="font-mc-title text-xl min-[700px]:text-2xl text-ink tracking-wide shrink-0">🎒 My backpack</h3>
+                <div className="flex gap-1 flex-wrap flex-1 min-w-0 py-0.5">{tabs}</div>
               </div>
-            }
+            )}
             footer={
               <div className="flex justify-center">
-                <button type="button" className={yellowBtn} onClick={closePack}>Back to the game ▶</button>
+                <button type="button" className={`${yellowBtn} ${touch ? "min-h-[44px]" : ""}`} onClick={closePack}>Back to the game ▶</button>
               </div>
             }
           >
@@ -1351,27 +1365,27 @@ export default function MonkeyCamp3D() {
               )
             )}
           </Overlay>
-        )}
+          );
+        })()}
 
-        {/* Map */}
-        {playing && showMap && engineRef.current && (
+        {/* Map (on a phone held sideways the view tabs share the bottom row, so the map gets the height) */}
+        {playing && showMap && engineRef.current && (() => {
+          const viewTabs = ([["camp", "🏕️ Camp"], ["town", "🏙️ Town"], ["all", "🗺️ Everything"]] as [MapView, string][]).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setMapView(v)}
+              className={`font-mc-ui font-extrabold text-sm rounded-full px-3 ${touch ? "min-h-[44px]" : "py-1"} ${mapView === v ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
+            >
+              {label}
+            </button>
+          ));
+          return (
           <Overlay
             onPointerDown={stop}
             wide
-            header={
-              <div className="flex gap-1.5 justify-center">
-                {([["camp", "🏕️ Camp"], ["town", "🏙️ Town"], ["all", "🗺️ Everything"]] as [MapView, string][]).map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setMapView(v)}
-                    className={`font-mc-ui font-extrabold text-sm rounded-full px-3 py-1 ${mapView === v ? "bg-ink text-white" : "bg-ink/10 text-ink"}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            }
+            xwide
+            header={short ? undefined : <div className="flex gap-1.5 justify-center">{viewTabs}</div>}
             footer={
               <div className="flex flex-wrap gap-2 justify-center items-center">
                 {mapSel ? (
@@ -1386,9 +1400,7 @@ export default function MonkeyCamp3D() {
                   </>
                 ) : (
                   <>
-                    <span className="font-mc-ui font-bold text-xs text-ink-soft">
-                      {hud.noTravel ? `⚡ ${hud.noTravel}` : "Tap a place to zoom there ⚡"}
-                    </span>
+                    {short && <div className="flex gap-1.5">{viewTabs}</div>}
                     <button type="button" className={yellowBtn} onClick={closeMap}>Back to the game ▶</button>
                   </>
                 )}
@@ -1397,10 +1409,12 @@ export default function MonkeyCamp3D() {
           >
             <CampMap
               data={engineRef.current.mapData()} marks={hud.mapMarks} me={hud.me} night={isNight} view={mapView}
-              sel={mapSel} onPick={setMapSel}
+              sel={mapSel} onPick={setMapSel} short={short}
+              hint={mapSel ? null : hud.noTravel ? `⚡ ${hud.noTravel}` : "Tap a place, then Go there! ⚡"}
             />
           </Overlay>
-        )}
+          );
+        })()}
 
         {/* Quick fade through a door or a map zoom */}
         <div className={`pointer-events-none absolute inset-0 z-20 bg-[#140c06] transition-opacity duration-200 ${fadeOn ? "opacity-100" : "opacity-0"}`} />
@@ -1448,7 +1462,7 @@ export default function MonkeyCamp3D() {
               </div>
               <div className="mt-2 flex justify-center gap-2 font-mc-ui font-extrabold text-sm">
                 <span className={`${pill}`}>{best > 0 ? `🏆 Best ${best} · ` : ""}🏅 {gotCount}/{allBadges.length}</span>
-                <button type="button" className={`${pill} pointer-events-auto`} onClick={() => setHowTo(true)}>❓ How to play</button>
+                <button type="button" className={`${pill} pointer-events-auto min-h-[44px]`} onClick={() => setHowTo(true)}>❓ How to play</button>
               </div>
             </div>
           </div>
@@ -1598,7 +1612,7 @@ function SpeechBox({ speak, advanceRef, wide }: { speak: Speak; advanceRef: Muta
               type="button"
               disabled={c.disabled}
               onClick={c.pick}
-              className="font-mc-ui font-extrabold text-ink text-base leading-tight bg-[#FFC94D] rounded-2xl px-3 py-2 shadow-[0_3px_0_#b9832a] enabled:active:translate-y-0.5 enabled:active:shadow-none disabled:opacity-50 disabled:grayscale"
+              className="font-mc-ui font-extrabold text-ink text-base leading-tight bg-[#FFC94D] rounded-2xl px-3 py-2 min-h-[44px] shadow-[0_3px_0_#b9832a] enabled:active:translate-y-0.5 enabled:active:shadow-none disabled:opacity-50 disabled:grayscale"
             >
               {c.label}
               {c.note && <span className="block text-xs text-ink/70 font-bold">{c.note}</span>}
@@ -1607,7 +1621,7 @@ function SpeechBox({ speak, advanceRef, wide }: { speak: Speak; advanceRef: Muta
           <button
             type="button"
             onClick={speak.close}
-            className={`font-mc-ui font-extrabold text-ink bg-white rounded-2xl px-4 py-2 shadow-[0_3px_0_#a9a29a] active:translate-y-0.5 active:shadow-none ${
+            className={`font-mc-ui font-extrabold text-ink bg-white rounded-2xl px-4 py-2 min-h-[44px] shadow-[0_3px_0_#a9a29a] active:translate-y-0.5 active:shadow-none ${
               many && wide && speak.choices.length % 2 === 0 ? "col-span-2 justify-self-center px-10" : ""
             }`}
           >
@@ -1679,7 +1693,7 @@ function Senses({ seen, seenBy, heard, chased }: { seen: number; seenBy: Hud["se
 /** Hazel's own job, at the top of her shop. */
 function ShopFriend({ g, thanks, setThanks, engine }: { g: GameState; thanks: string | null; setThanks: (t: string | null) => void; engine: Engine | null }) {
   const job = currentJob(g, "hazel");
-  const btn = "font-mc-ui font-extrabold text-ink bg-[#FFC94D] rounded-full px-4 py-1.5 shadow text-sm";
+  const btn = "font-mc-ui font-extrabold text-ink bg-[#FFC94D] rounded-full px-4 py-2.5 min-h-[44px] shadow text-sm";
   let text = GIVERS.hazel.done;
   let act: ReactNode = null;
   if (thanks) {
@@ -1725,7 +1739,7 @@ function SlotCard({ info, current, disabled, onPlay, onDelete }: { info: SlotInf
           type="button"
           aria-label={`Delete slot ${info.n}`}
           onClick={onDelete}
-          className="absolute top-1 right-1 w-7 h-7 rounded-full bg-white/90 text-sm shadow hover:bg-red-100"
+          className="absolute top-0.5 right-0.5 w-10 h-10 rounded-full bg-white/90 text-base shadow hover:bg-red-100"
         >
           🗑️
         </button>
@@ -1769,7 +1783,7 @@ const HOW_TO: { title: string; pic: string; lines: string[] }[] = [
   { title: "Sneak and snack", pic: "🐒 🤫 ➡️ 🧺🍎", lines: ["Walk up to a picnic table and tap the big button to steal a snack.", "Tap Eat 😋 to fill your tummy before it runs empty!"] },
   { title: "Who is looking?", pic: "👮 〰️ 👁️ 🐒🍎", lines: ["The yellow cone shows where someone is looking.", "The eye fills up when someone sees you carrying loot. Get out of sight!"] },
   { title: "Shh, quiet feet", pic: "🏃💨 👂 ❓  🤫🐾", lines: ["Running is noisy: the ear means someone heard you and is coming to look.", "Sneak 🤫 to tiptoe without a sound."] },
-  { title: "Run, hide, swim!", pic: "👮💨 ➡️ 🌿🐒 / 🌊🏊", lines: ["Caught by a ranger? You lose a banana 🍌 and your bag.", "Hide in a bush, jump in the lake or run far away."] },
+  { title: "Run, hide, swim!", pic: "👮💨 ➡️ 🌿🐒 / 🌊🏊", lines: ["Caught by a ranger? You lose a banana 🍌 and the stolen things in your bag.", "Hide in a bush, jump in the lake or run far away."] },
   { title: "Help your friends", pic: "🐻❗ ➡️ 🎁 ➡️ 🪙⭐", lines: ["Animals with a yellow ! have a job for you.", "Bring what they ask for and get coins and points."] },
   { title: "Home sweet home", pic: "🏠 😴 🌙 ➡️ ☀️", lines: ["Go inside your tree house to eat at the table and sleep at night.", "Change clothes in your wardrobe: a hat + shirt fools campers!"] },
   { title: "Go everywhere", pic: "🗺️ ⚡ 🏙️ 🏎️ 🎣 ⛰️", lines: ["Tap the map and press Go there! ⚡ to zoom.", "Visit Maple Town, race karts, fish and dig for treasure."] },
@@ -1779,7 +1793,7 @@ const HOW_TO: { title: string; pic: string; lines: string[] }[] = [
 function HowToPlay({ onDone }: { onDone: () => void }) {
   const [i, setI] = useState(0);
   const p = HOW_TO[i];
-  const btn = "font-mc-ui font-extrabold rounded-full px-4 py-1.5 shadow disabled:opacity-40";
+  const btn = "font-mc-ui font-extrabold rounded-full px-4 py-2.5 shadow disabled:opacity-40";
   return (
     <div className="text-center">
       <div className="font-mc-ui font-black text-xs text-ink-soft uppercase tracking-wide">How to play · {i + 1}/{HOW_TO.length}</div>
@@ -1803,21 +1817,31 @@ function HowToPlay({ onDone }: { onDone: () => void }) {
  * phone held sideways (844×390), so a child never has to hunt for the way out.
  */
 function Overlay({
-  children, header, footer, onPointerDown, wide,
+  children, header, footer, onPointerDown, wide, xwide, side,
 }: {
   children: ReactNode;
   header?: ReactNode;
   footer?: ReactNode;
   onPointerDown: (e: ReactPointerEvent) => void;
   wide?: boolean;
+  /** Use (nearly) the whole screen: the big map, the backpack on a phone held sideways. */
+  xwide?: boolean;
+  /** Tabs down the left side (a phone held sideways has more room across than down). */
+  side?: ReactNode;
 }) {
+  const body = <div className="overflow-y-auto overscroll-contain min-h-0 flex-1 px-3 pt-2 pb-2 sm:px-4 sm:pt-3">{children}</div>;
   return (
     <div className="absolute inset-0 flex items-center justify-center bg-black/45 p-2 sm:p-3 z-10" onPointerDown={onPointerDown}>
       <div
-        className={`w-full ${wide ? "max-w-2xl" : "max-w-lg"} max-h-full flex flex-col rounded-3xl bg-paper shadow-2xl border-4 border-[#FFC94D] overflow-hidden`}
+        className={`w-full ${xwide ? "max-w-5xl" : wide ? "max-w-2xl" : "max-w-lg"} max-h-full flex flex-col rounded-3xl bg-paper shadow-2xl border-4 border-[#FFC94D] overflow-hidden`}
       >
         {header && <div className="shrink-0 border-b-2 border-[#FFC94D]/70 bg-[#FFF3CF] px-3 py-1.5">{header}</div>}
-        <div className="overflow-y-auto overscroll-contain min-h-0 flex-1 px-3 pt-2 pb-2 sm:px-4 sm:pt-3">{children}</div>
+        {side ? (
+          <div className="flex min-h-0 flex-1">
+            <div className="shrink-0 w-40 flex flex-col gap-1 overflow-y-auto overscroll-contain border-r-2 border-[#FFC94D]/70 bg-[#FFF3CF] p-1.5">{side}</div>
+            {body}
+          </div>
+        ) : body}
         {footer && (
           <div className="shrink-0 border-t-2 border-[#FFC94D]/70 bg-[#FFF3CF] px-3 py-1.5 max-h-[55%] overflow-y-auto overscroll-contain">
             {footer}
@@ -1878,10 +1902,14 @@ const MAP_FONT = "var(--font-mc-ui), sans-serif";
 /** Top-down map drawn from the engine's real layout. North (-z) is up. Tap it to pick a place to zoom to; drag to
  * move it, ➕ ➖ to zoom. Zoomed far out, the camp and the town show as one big label each (no crowd of icons). */
 function CampMap({
-  data, marks, me, night, view, sel, onPick,
+  data, marks, me, night, view, sel, onPick, short, hint,
 }: {
   data: MapData; marks: MapMark[]; me: Hud["me"]; night: boolean; view: MapView;
   sel?: MapSel | null; onPick?: (s: MapSel) => void;
+  /** A phone held sideways: the map takes all the height there is. */
+  short?: boolean;
+  /** A little help line in the corner ("Tap a place…", or why zooming is not allowed now). */
+  hint?: string | null;
 }) {
   const base = view === "all" ? { ...MAP_VIEWS.all, ...data.big } : MAP_VIEWS[view];
   const ref = useRef<SVGSVGElement>(null);
@@ -1899,9 +1927,19 @@ function CampMap({
   // Zoom and pan (a new view starts zoomed out; "Everything" starts round the monkey when he is far out)
   const [zi, setZi] = useState(0);
   const [ctr, setCtr] = useState<[number, number] | null>(null);
+  const meRef = useRef(me);
+  meRef.current = me;
   useEffect(() => {
-    setZi(0);
-    setCtr(null);
+    // The whole world is tall and a phone held sideways is wide: "Everything" then starts one step zoomed in,
+    // round the monkey (drag or ➖ to see the rest)
+    const r = ref.current?.getBoundingClientRect();
+    if (view === "all" && r && r.width / Math.max(1, r.height) > 1.5) {
+      setZi(1);
+      setCtr([meRef.current.x, meRef.current.z]);
+    } else {
+      setZi(0);
+      setCtr(null);
+    }
   }, [view]);
   const zoom = MAP_ZOOMS[zi];
   const aspect = size.h / size.w;
@@ -2034,13 +2072,13 @@ function CampMap({
     ? { wild: "#24452c", camp: "#2f5a3a", edge: "#173322", path: "#a88c5f", town: "#3d4a44", road: "#5b6168" }
     : { wild: "#5e9e48", camp: "#7cc35e", edge: "#2f6b3a", path: "#d8b27a", town: "#c9d4bf", road: "#8d939b" };
   const bigView = view !== "camp";
-  const zbtn = "w-9 h-9 rounded-full bg-white/95 text-ink font-mc-ui font-black text-xl shadow-md border-2 border-[#FFC94D] active:scale-95 disabled:opacity-40";
+  const zbtn = "w-11 h-11 rounded-full bg-white/95 text-ink font-mc-ui font-black text-xl shadow-md border-2 border-[#FFC94D] active:scale-95 disabled:opacity-40";
   return (
     <div className="relative">
       <svg
         ref={ref}
         viewBox={`${V.x0} ${V.z0} ${vw} ${vh}`}
-        className={`block w-full h-[58vh] [@media(max-height:480px)]:h-[62vh] rounded-2xl touch-none select-none ${onPick ? "cursor-crosshair" : ""}`}
+        className={`block w-full ${short ? "h-[calc(100vh-7rem)]" : "h-[58vh]"} rounded-2xl touch-none select-none ${onPick ? "cursor-crosshair" : ""}`}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -2117,6 +2155,11 @@ function CampMap({
           </text>
         </g>
       </svg>
+      {hint && (
+        <div className="pointer-events-none absolute left-2 top-2 max-w-[60%] font-mc-ui font-extrabold text-xs text-ink bg-paper/90 rounded-full px-2.5 py-1 shadow">
+          {hint}
+        </div>
+      )}
       <div className="absolute right-2 top-2 flex flex-col gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
         <button type="button" aria-label="Zoom in" className={zbtn} disabled={zi >= MAP_ZOOMS.length - 1} onClick={() => zoomTo(zi + 1)}>＋</button>
         <button type="button" aria-label="Zoom out" className={zbtn} disabled={zi <= 0} onClick={() => zoomTo(zi - 1)}>－</button>

@@ -7,7 +7,7 @@
 // Wheelie, Gus, Pia and the taxi passengers only deal with people, so the monkey needs the full disguise (hat + shirt).
 // Driving needs no disguise: people just point and giggle. Cars are kept harmless: low town speed, they slow at zebra
 // crossings, and traffic always stops rather than touching anyone.
-// Owned cars persist in localStorage `${SAVE_PREFIX}:cars` (C.CARS_SAVE_KEY).
+// Owned cars persist in localStorage under saveKey("cars") (the current save slot; C.CARS_SAVE_KEY is the old un-slotted key).
 
 import * as THREE from "three";
 import { disguise } from "../logic";
@@ -173,7 +173,7 @@ export const cars: FeatureFactory = (ctx) => {
   let markMat: THREE.MeshToonMaterial;
   /** Parked / showroom car meshes (static): hidden when far from the camera. */
   const parkedMeshes: { o: THREE.Object3D; x: number; z: number; r: number }[] = [];
-  let signMat: THREE.MeshStandardMaterial;
+  let signMat: THREE.MeshToonMaterial;
   let beam: THREE.Mesh;
   let arrow: THREE.Mesh;
   let ring: THREE.Mesh;
@@ -374,7 +374,11 @@ export const cars: FeatureFactory = (ctx) => {
       who: paid ? "Gus" : WHO, emoji: paid ? "🧑‍🔧" : WHO_EMOJI, text: line, choices,
       closeLabel: paid ? "Done 👍" : "Done! Let's drive 🚗",
       onClose: () => {
-        if (!paid) ctx.toast(`🚗 Your ${info.name} is parked on the forecourt. Walk up to it and tap Drive!`, "good");
+        // "Let's drive" means it: hop straight in (next time, walk up to it on the forecourt and tap Drive)
+        if (!paid) {
+          if (!ctx.activity && !ctx.modeId()) hopIn();
+          else ctx.toast(`🚗 Your ${info.name} is parked on the forecourt. Walk up to it and tap Drive!`, "good");
+        }
       },
     });
   }
@@ -1140,7 +1144,7 @@ export const cars: FeatureFactory = (ctx) => {
   function buildSigns(kit: BuildKit) {
     const { S, scene, keep } = kit;
     const atlas = keep(signAtlas());
-    signMat = keep(new THREE.MeshStandardMaterial({ map: atlas, roughness: 0.7, emissive: 0xffffff, emissiveMap: atlas, emissiveIntensity: 0 }));
+    signMat = keep(new THREE.MeshToonMaterial({ map: atlas, emissive: 0xffffff, emissiveMap: atlas, emissiveIntensity: 0, gradientMap: toonGradient() }));
     const B = new BoardBatch(ATLAS_ROWS);
     const post = (x: number, z: number, h: number) => {
       S.add(GEO.cyl, 0x6b7280, x, gh(x, z) + h / 2, z, 0.12, h, 0.12);
@@ -1415,7 +1419,7 @@ export const cars: FeatureFactory = (ctx) => {
     // Coins on the roads
     const coinGeo = keep(new THREE.CylinderGeometry(0.36, 0.36, 0.09, 16));
     coinGeo.rotateX(Math.PI / 2);
-    coinMesh = keep(new THREE.InstancedMesh(coinGeo, keep(new THREE.MeshStandardMaterial({ color: 0xffc928, metalness: 0.6, roughness: 0.3, emissive: 0xffa000, emissiveIntensity: 0.35 })), 18));
+    coinMesh = keep(new THREE.InstancedMesh(coinGeo, keep(new THREE.MeshToonMaterial({ color: 0xffc928, emissive: 0xffa000, emissiveIntensity: 0.35, gradientMap: toonGradient() })), 18));
     coinMesh.castShadow = true;
     coinMesh.frustumCulled = false;
     scene.add(coinMesh);
@@ -1466,7 +1470,7 @@ export const cars: FeatureFactory = (ctx) => {
     scene.add(stopMark.s);
     // Tour gate arch (moved to each flag in turn)
     arch = new THREE.Group();
-    const archMat = keep(new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.6 }));
+    const archMat = keep(new THREE.MeshToonMaterial({ color: 0xe63946, gradientMap: toonGradient() }));
     const checker = keep(canvasTex(256, 32, (g) => {
       for (let x = 0; x < 16; x++) for (let y = 0; y < 2; y++) {
         g.fillStyle = (x + y) % 2 ? "#111" : "#fff";

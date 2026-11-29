@@ -545,7 +545,7 @@ export const farPlaces: FeatureFactory = (ctx) => {
     });
     return {
       who: "Frosty Peak Lift", emoji: "🚡",
-      text: line ?? "Which run? The lift takes you up, then you ski down. Steer with the joystick, push up (or hold Sneak) to tuck!",
+      text: line ?? "Which run? The lift takes you up, then you ski down. Steer with the joystick, and push it up to tuck and go fast!",
       rows, choices, closeLabel: "Not now",
     };
   }
@@ -561,7 +561,7 @@ export const farPlaces: FeatureFactory = (ctx) => {
         {
           label: "Ski tips 💡", onPick: () => ctx.talk({
             who: "Gigi the Mountain Goat", emoji: "🐐",
-            text: "Steer left and right with the joystick. Push up or hold Sneak to TUCK and go faster. Pull back to slow down. You always get to the bottom!",
+            text: "Steer left and right with the joystick. Push up (or Shift on a keyboard) to TUCK and go faster. Pull back to slow down. You always get to the bottom!",
             rows: [
               { emoji: "🚩", title: "Slalom", sub: "Go between the two flags of each gate. A missed gate adds 2 seconds." },
               { emoji: "🌟", title: "Big Air", sub: "Ski over the snow jumps. Longer flights = more air points." },
@@ -881,6 +881,8 @@ export const farPlaces: FeatureFactory = (ctx) => {
     ctx.earn(r.coins, r.points);
     ctx.badges();
     if (r.medal) ctx.sfx.badge();
+    // (a ski medal counts for Ziggy's "Medal Monkey" job like any other medal)
+    if (r.medal) ctx.emit?.({ type: "medal", id: `ski-${r.run}`, medal: r.medal, by: "farPlaces" });
     const rows: TalkRow[] = [];
     if (R.score === "time") {
       rows.push({ emoji: "⏱️", title: `Time ${secs(r.total)}`, sub: r.missed ? `${secs(r.time)} + ${r.missed} missed gate${r.missed > 1 ? "s" : ""}` : "Clean run!" });

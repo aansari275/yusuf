@@ -391,10 +391,10 @@ export interface PetDef {
   likes: string;
 }
 export const PETS: PetDef[] = [
-  { kind: "kitten", name: "Kitten", emoji: "🐱", price: 40, gait: "trot", speed: 7, names: ["Biscuit", "Mittens", "Pumpkin", "Socks", "Whiskers Jr.", "Noodle"], likes: "Fishy crunchies" },
-  { kind: "puppy", name: "Puppy", emoji: "🐶", price: 40, gait: "trot", speed: 7.5, names: ["Buddy", "Peanut", "Rocket", "Waffles", "Bingo", "Scout"], likes: "Bacon bones" },
-  { kind: "bunny", name: "Bunny", emoji: "🐰", price: 35, gait: "hop", speed: 6.5, names: ["Clover", "Thumper", "Cotton", "Hopscotch", "Daisy", "Marshmallow"], likes: "Crunchy carrots" },
-  { kind: "parrot", name: "Parrot", emoji: "🦜", price: 50, gait: "fly", speed: 8, names: ["Captain", "Kiwi", "Mango", "Pickles", "Rio", "Sunny"], likes: "Sunflower seeds" },
+  { kind: "kitten", name: "Kitten", emoji: "🐱", price: 40, gait: "trot", speed: 7, names: ["Sprinkles", "Mittens", "Pumpkin", "Socks", "Whiskers Jr.", "Noodle"], likes: "Fishy crunchies" },
+  { kind: "puppy", name: "Puppy", emoji: "🐶", price: 40, gait: "trot", speed: 7.5, names: ["Buddy", "Peanut", "Rocket", "Waffles", "Pancake", "Doodle"], likes: "Bacon bones" },
+  { kind: "bunny", name: "Bunny", emoji: "🐰", price: 35, gait: "hop", speed: 6.5, names: ["Button", "Bounce", "Cotton", "Hopscotch", "Daisy", "Marshmallow"], likes: "Crunchy carrots" },
+  { kind: "parrot", name: "Parrot", emoji: "🦜", price: 50, gait: "fly", speed: 8, names: ["Captain", "Kiwi", "Mango", "Pickles", "Zippy", "Sunny"], likes: "Sunflower seeds" },
   { kind: "turtle", name: "Turtle", emoji: "🐢", price: 30, gait: "plod", speed: 3, names: ["Shelly", "Speedy", "Tank", "Pebble", "Sir Slowpoke", "Moss"], likes: "Lettuce leaves" },
 ];
 export const petDef = (k: PetKind) => PETS.find((p) => p.kind === k)!;

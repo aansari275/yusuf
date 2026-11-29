@@ -376,7 +376,7 @@ export const treasure: FeatureFactory = (ctx) => {
   const pickups: Pickup[] = [];
   const bits: Bit[] = [];
   let bitNext = 0;
-  let xMat: THREE.MeshStandardMaterial;
+  let xMat: THREE.MeshToonMaterial;
   let glowMat: THREE.MeshBasicMaterial;
   let holder: THREE.Group;
   let shovel: THREE.Group;
@@ -1112,7 +1112,7 @@ export const treasure: FeatureFactory = (ctx) => {
       scene.add(bookMark.s);
 
       // Dirt mounds with a red X (one per marked spot)
-      xMat = keep(new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.6, emissive: new THREE.Color(0xff2a3a), emissiveIntensity: 0.3 }));
+      xMat = keep(new THREE.MeshToonMaterial({ color: 0xe63946, emissive: new THREE.Color(0xff2a3a), emissiveIntensity: 0.3, gradientMap: toonGradient() }));
       glowMat = keep(new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 0, depthWrite: false, toneMapped: false, fog: false }));
       const glowGeo = keep(new THREE.CircleGeometry(1.5, 24));
       glowGeo.rotateX(-Math.PI / 2);
@@ -1234,7 +1234,7 @@ export const treasure: FeatureFactory = (ctx) => {
       }));
       // Flying coins: one instanced mesh
       const coinGeo = keep(new THREE.CylinderGeometry(0.17, 0.17, 0.05, 16));
-      const coinMat = keep(new THREE.MeshStandardMaterial({ color: 0xffc83a, metalness: 0.55, roughness: 0.3, emissive: new THREE.Color(0x7a5200), emissiveIntensity: 0.6 }));
+      const coinMat = keep(new THREE.MeshToonMaterial({ color: 0xffc83a, emissive: new THREE.Color(0x7a5200), emissiveIntensity: 0.6, gradientMap: toonGradient() }));
       coinMesh = new THREE.InstancedMesh(coinGeo, coinMat, MAX_COINS);
       coinMesh.frustumCulled = false;
       coinMesh.count = 0;

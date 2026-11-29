@@ -764,7 +764,13 @@ export const lake: FeatureFactory = (ctx) => {
         const d = P.r - 0.5 - rnd();
         const tilt = (rnd() - 0.5) * 0.3;
         if (nearDock(a)) continue;
-        reed(S, P.x + Math.cos(a) * d, P.z + Math.sin(a) * d, 1.4, mulberry32(k * 31 + Math.floor(tilt * 1000)), 0);
+        // (a little clump, not one lone stem: single thin reeds read as sticks lying on the water from the high camera)
+        const rr = mulberry32(k * 31 + Math.floor(tilt * 1000));
+        for (let j = 0; j < 3; j++) {
+          const ox = (rr() - 0.5) * 0.5;
+          const oz = (rr() - 0.5) * 0.5;
+          reed(S, P.x + Math.cos(a) * d + ox, P.z + Math.sin(a) * d + oz, 1.1 + rr() * 0.6, rr, 0);
+        }
       }
       for (let k = 0; k < 10; k++) {
         const a = rnd() * Math.PI * 2;

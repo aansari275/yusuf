@@ -11,7 +11,7 @@
 import * as THREE from "three";
 import { ITEMS, MAX_HUNGER, START_LIVES, disguise, newFish } from "../logic";
 import type { Badge, FishKind } from "../logic";
-import { animatePerson, glowMaterial, mat, storyMaterial, storyTerrainMaterial } from "../models";
+import { animatePerson, glowMaterial, mat, storyMaterial, storyTerrainMaterial, toonGradient } from "../models";
 import type { Person } from "../models";
 import { Scenery } from "../models";
 import { townsperson, sitPose } from "../townPeople";
@@ -1046,7 +1046,8 @@ export const town: FeatureFactory = (ctx) => {
       cullable(m);
     };
     batch("ground", TM.buildGround);
-    batch("edges", TM.buildEdges);
+    // (the welcome arch and each side's hedges are their own meshes, so the far sides are culled)
+    for (const part of TM.EDGE_PARTS) batch(part === "arch" ? "edges" : `edges-${part}`, (b) => TM.buildEdges(b, part));
     batch("lane", TM.buildLane);
     batch("market", TM.buildMarket);
     let hides: [number, number, number][] = [];
@@ -1141,7 +1142,7 @@ export const town: FeatureFactory = (ctx) => {
     scene.add(roundaboutTop);
     // Pond and fountain spouts that bob
     pondSpouts = [TL.PARK_POND, { ...TL.MARKET_FOUNTAIN }].map((f, i) => {
-      const m = new THREE.Mesh(TG.ball12, keep(new THREE.MeshStandardMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.75, roughness: 0.2 })));
+      const m = new THREE.Mesh(TG.ball12, keep(new THREE.MeshToonMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.75, gradientMap: toonGradient() })));
       m.position.set(f.x, i === 0 ? 0.95 : 2.1, f.z);
       m.scale.set(0.5, 0.9, 0.5);
       scene.add(m);

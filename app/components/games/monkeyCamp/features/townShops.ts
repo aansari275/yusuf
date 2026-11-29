@@ -11,7 +11,7 @@
 import * as THREE from "three";
 import { MAX_HUNGER, carryingLoot } from "../logic";
 import type { Badge } from "../logic";
-import { unbake } from "../models";
+import { unbake, toonGradient } from "../models";
 import type { Person } from "../models";
 import { inTown, onStreet } from "../townLayout";
 import { LOTS } from "../townLayout";
@@ -1015,8 +1015,8 @@ export function createShops(ctx: FeatureContext, deps: ShopDeps) {
     scene.add(pollyMark.s);
     // A parcel to carry
     const pm = new THREE.Group();
-    const box = new THREE.Mesh(keep(new THREE.BoxGeometry(0.55, 0.42, 0.45)), keep(new THREE.MeshStandardMaterial({ color: 0xc99a63, roughness: 0.9 })));
-    const tape = new THREE.Mesh(keep(new THREE.BoxGeometry(0.57, 0.44, 0.08)), keep(new THREE.MeshStandardMaterial({ color: 0xf6c431, roughness: 0.6 })));
+    const box = new THREE.Mesh(keep(new THREE.BoxGeometry(0.55, 0.42, 0.45)), keep(new THREE.MeshToonMaterial({ color: 0xc99a63, gradientMap: toonGradient() })));
+    const tape = new THREE.Mesh(keep(new THREE.BoxGeometry(0.57, 0.44, 0.08)), keep(new THREE.MeshToonMaterial({ color: 0xf6c431, gradientMap: toonGradient() })));
     pm.add(box, tape);
     pm.visible = false;
     scene.add(pm);
@@ -1295,7 +1295,7 @@ export function createShops(ctx: FeatureContext, deps: ShopDeps) {
       takeBus: (from: StopId, to: StopId) => startBus(SL.busStop(from), SL.busStop(to)),
       bus: () => ({ ride: busRide && { phase: busRide.phase, t: busRide.t }, after: busAfter && { stop: busAfter.stop.id, t: busAfter.t }, leaving: !!busLeaving, visible: bus.root.visible, x: bus.root.position.x, z: bus.root.position.z }),
       pet: () => pet && { kind: pet.kind, x: pet.x, z: pet.z, y: pet.y, visible: pet.model.root.visible },
-      adopt: (k: PetKind, name = "Biscuit") => { S().pet = { kind: k, name }; S().treats += 3; deps.persist(); spawnPet(); },
+      adopt: (k: PetKind, name = "Sprinkles") => { S().pet = { kind: k, name }; S().treats += 3; deps.persist(); spawnPet(); },
       feed: () => feedPet(),
       photoHere: () => subjectHere()?.id ?? null,
       photo: () => { const p = subjectHere(); if (p) takePhoto(p); return p?.id ?? null; },

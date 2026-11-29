@@ -198,8 +198,8 @@ export const FOX_JOBS: FoxJob[] = [
   },
   {
     id: "medal", emoji: "🏅", title: "Medal Monkey",
-    ask: "Win a medal in any challenge: the Fishing Contest, the Lake Swim or the Camp Dash!",
-    short: "Win a medal in any challenge", coins: 40, points: 120,
+    ask: "Win me a medal! Any race or contest counts: the Camp Dash, the Lake Swim, the Fishing Contest, karts, skiing, golf…",
+    short: "Win a medal in any race or contest", coins: 40, points: 120,
   },
   {
     id: "night", emoji: "🔦", title: "Night Swipe",
