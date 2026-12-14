@@ -30,6 +30,10 @@ const config: Config = {
           "system-ui",
           "sans-serif",
         ],
+        // Monkey Camp Caper (see app/monkeyCampFonts.ts)
+        "mc-title": ["var(--font-mc-title)", "ui-rounded", "system-ui", "sans-serif"],
+        "mc-ui": ["var(--font-mc-ui)", "ui-rounded", "system-ui", "sans-serif"],
+        "mc-talk": ["var(--font-mc-talk)", "ui-rounded", "system-ui", "sans-serif"],
       },
       animation: {
         bob: "bob 3.2s ease-in-out infinite",

@@ -7,9 +7,20 @@ import type { GiverId } from "./logic";
 export type XZ = [number, number];
 
 export const BOUND = 68;
+/** Where Sasquatch starts and wakes up after being caught (just outside his tree house). Home is NOT a safe
+ * zone any more (`safe` is kept only so old code still compiles). */
 export const HOME = { x: -55, z: -49, safe: 7.5 };
-export const SHOP = { x: -34, z: -51 }; // stall centre, counter faces +z
-export const SHOP_SPOT = { x: -34, z: -48.2 };
+/** Sasquatch's little tree house (trunk centre). The ladder and the door face +x. */
+export const TREEHOUSE = { x: -59.5, z: -46.5 };
+/** Foot of the ladder: "Go inside 🏠" is offered here, and you come back out here. */
+export const TREEHOUSE_DOOR = { x: -56.5, z: -46.5 };
+/** Hazel's shop, inside a big hollow tree (trunk centre, radius). The round door faces +z. */
+export const TREE_SHOP = { x: -34, z: -52.6, r: 3.0 };
+/** In front of the round door: "Go inside 🌰" is offered here. */
+export const TREE_SHOP_DOOR = { x: -34, z: -48.6 };
+/** Old names: the shop is the tree, and SHOP_SPOT is its door. */
+export const SHOP = { x: TREE_SHOP.x, z: TREE_SHOP.z };
+export const SHOP_SPOT = TREE_SHOP_DOOR;
 export const STATION = { x: 8, z: -53 };
 export const CAVE = { x: 57, z: -55 };
 
@@ -88,3 +99,75 @@ export const HUB_SIGN = { x: -0.6, z: -4.8 };
 
 /** Prefix for every localStorage key the game uses (features append ":kart", ":treasure", …). */
 export const SAVE_PREFIX = "yusuf:monkey-camp";
+
+// ── The town, south of the camp (shared by the town, cars and wilderness features) ──
+
+/** A flat area south of the camp that holds Maple Town. The ground is exactly 0 inside it. */
+export const TOWN = { x0: -76, x1: 76, z0: 96, z1: 208 };
+
+/** A flat road from the camp's south edge down into the town (centre line x = 0, this wide). */
+export const TOWN_ROAD = { x: 0, z0: 56, z1: 112, w: 8 };
+
+// ── Save slots ──────────────────────────────────────────────────────────────
+//
+// There are three save slots. Every key a game writes lives under the slot's prefix
+// (`${SAVE_PREFIX}:s1:kart`, `${SAVE_PREFIX}:s2:treasure`, …), built with `saveKey(name)` at the moment
+// of reading or writing, so switching slots switches every feature's save too. Only the player's settings
+// and the last slot played are shared by all slots.
+
+export const SLOT_COUNT = 3;
+let slotNow = 1;
+
+/** The slot being played (1…SLOT_COUNT). */
+export const saveSlot = () => slotNow;
+/** Switch slots. The shell builds a fresh engine afterwards, so features re-read their saves. */
+export function setSaveSlot(n: number) {
+  slotNow = Math.min(SLOT_COUNT, Math.max(1, Math.round(n) || 1));
+}
+/** Prefix of one slot's keys, e.g. "yusuf:monkey-camp:s2". */
+export const slotPrefix = (n = slotNow) => `${SAVE_PREFIX}:s${n}`;
+/** The localStorage key for `name` in the current slot. Use this for EVERY saved thing (call it each time). */
+export const saveKey = (name: string) => `${slotPrefix()}:${name}`;
+/** Keys shared by every slot. */
+export const GLOBAL_KEYS = { settings: `${SAVE_PREFIX}:settings`, slot: `${SAVE_PREFIX}:slot`, migrated: `${SAVE_PREFIX}:migrated` };
+
+type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
+
+/**
+ * One-time move of the old, un-slotted saves (`${SAVE_PREFIX}:kart`, `:best`…) into slot 1. The old keys are
+ * left where they were (nothing is lost if something goes wrong); a marker stops it from running twice.
+ * Returns how many keys were copied.
+ */
+export function migrateSaves(ls: Store): number {
+  if (ls.getItem(GLOBAL_KEYS.migrated)) return 0;
+  const head = `${SAVE_PREFIX}:`;
+  const shared = new Set(Object.values(GLOBAL_KEYS));
+  const old: string[] = [];
+  for (let i = 0; i < ls.length; i++) {
+    const k = ls.key(i);
+    if (!k || !k.startsWith(head) || shared.has(k) || /^s\d+:/.test(k.slice(head.length))) continue;
+    old.push(k);
+  }
+  let n = 0;
+  for (const k of old) {
+    const to = `${slotPrefix(1)}:${k.slice(head.length)}`;
+    const v = ls.getItem(k);
+    if (v !== null && ls.getItem(to) === null) {
+      ls.setItem(to, v);
+      n++;
+    }
+  }
+  ls.setItem(GLOBAL_KEYS.migrated, "1");
+  return n;
+}
+
+/** Wipe one slot (every key under its prefix). */
+export function clearSlot(ls: Store, n: number) {
+  const head = `${slotPrefix(n)}:`;
+  const gone: string[] = [];
+  for (let i = 0; i < ls.length; i++) {
+    const k = ls.key(i);
+    if (k?.startsWith(head)) gone.push(k);
+  }
+  for (const k of gone) ls.removeItem(k);
+}

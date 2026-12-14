@@ -10,7 +10,11 @@
 // slow "region" noises. Scatter (trees, rocks, bushes, berry bushes, flowers) and rare landmarks are chosen
 // by hashing chunk / cell numbers, so the same world appears every time.
 
-import { CAMP_FLAT, HOME, KART_VALLEY, VALLEY_ROAD } from "./layout";
+import { CAMP_FLAT, HOME, KART_VALLEY, TOWN, TOWN_ROAD, VALLEY_ROAD } from "./layout";
+import {
+  FROSTY, FROSTY_BOX, HARBOUR, HARBOUR_LAKE, PADS, PEAK, farClear, inBox, nearFarZone, padBox, padDist, pisteHeight, pisteS, pisteU,
+} from "./farZones";
+import type { Pad } from "./farZones";
 
 // ── Grid and chunks ─────────────────────────────────────────────────────────
 
@@ -48,6 +52,12 @@ export const FLAT_ZONES: Rect[] = [
   {
     x0: snapOut(VALLEY_ROAD.x0 - 2, -1), x1: snapOut(VALLEY_ROAD.x1 + 2, 1),
     z0: snapOut(VALLEY_ROAD.z - VALLEY_ROAD.w / 2 - 2, -1), z1: snapOut(VALLEY_ROAD.z + VALLEY_ROAD.w / 2 + 2, 1),
+  },
+  // Maple Town and the road down to it from the camp's south edge
+  { x0: snapOut(TOWN.x0 - 2, -1), x1: snapOut(TOWN.x1 + 2, 1), z0: snapOut(TOWN.z0 - 2, -1), z1: snapOut(TOWN.z1 + 2, 1) },
+  {
+    x0: snapOut(TOWN_ROAD.x - TOWN_ROAD.w / 2 - 2, -1), x1: snapOut(TOWN_ROAD.x + TOWN_ROAD.w / 2 + 2, 1),
+    z0: snapOut(TOWN_ROAD.z0 - 2, -1), z1: snapOut(TOWN_ROAD.z1 + 2, 1),
   },
 ];
 
@@ -190,6 +200,58 @@ export function baseHeight(x: number, z: number) {
   return h;
 }
 
+// ── Far places: Frosty Peak and the flat pads (zones live in farZones.ts) ────
+
+const padHeights = new Map<string, number>();
+/** A pad is as high as the natural ground at its centre. */
+export function padHeight(p: Pad) {
+  let h = padHeights.get(p.id);
+  if (h === undefined) {
+    h = p.kind === "circle" ? baseHeight(p.x, p.z) : baseHeight((p.x0 + p.x1) / 2, (p.z0 + p.z1) / 2);
+    padHeights.set(p.id, h);
+  }
+  return h;
+}
+const PAD_BOXES = PADS.map(padBox);
+
+/** Smooth maximum (k = softness in metres). */
+const smax = (a: number, b: number, k: number) => -smin(-a, -b, k);
+/** Distance from (u, s) to the rectangle |u| ≤ hu, s0 ≤ s ≤ s1 (u ≥ 0). */
+const rectUS = (u: number, s: number, hu: number, s0: number, s1: number) => {
+  const du = Math.max(0, u - hu);
+  const ds = Math.max(s0 - s, 0, s - s1);
+  return du === 0 && ds === 0 ? 0 : Math.hypot(du, ds);
+};
+
+/** Frosty Peak: the designed snow inside the piste corridor, a mountain body falling away outside it, a peak behind. */
+function withFrosty(x: number, z: number, h: number) {
+  if (!inBox(FROSTY_BOX, x, z)) return h;
+  const F = FROSTY;
+  const s = pisteS(z);
+  const u = Math.abs(pisteU(x));
+  const cd = Math.min(rectUS(u, s, F.baseHw, -F.baseLen, 0), rectUS(u, s, F.hw + F.berm, 0, F.len + F.top));
+  const sc = Math.min(Math.max(s, -F.baseLen), F.len + F.top);
+  const uc = Math.min(u, sc < 0 ? F.baseHw : F.hw + F.berm);
+  const design = pisteHeight(sc) + F.bermH * smooth(F.hw, F.hw + F.berm, uc) * smooth(0, 30, sc);
+  let out = smax(h, design - 0.6 * cd, 6);
+  const dp = Math.hypot(x - PEAK.x, z - PEAK.z);
+  out = smax(out, PEAK.h - PEAK.slope * (Math.sqrt(dp * dp + 400) - 20), 6);
+  const wc = smooth(8, 0, cd);
+  return wc > 0 ? lerp(out, design, wc) : out;
+}
+
+/** All far-place shaping (exactly h outside their boxes). */
+export function shapeFar(x: number, z: number, h: number) {
+  h = withFrosty(x, z, h);
+  for (let k = 0; k < PADS.length; k++) {
+    if (!inBox(PAD_BOXES[k], x, z)) continue;
+    const p = PADS[k];
+    const d = padDist(p, x, z);
+    if (d < p.blend) h = lerp(padHeight(p), h, smooth(0, p.blend, d));
+  }
+  return h;
+}
+
 // ── Lakes ───────────────────────────────────────────────────────────────────
 
 export interface Lake {
@@ -212,12 +274,15 @@ export function lakeInCell(i: number, j: number): Lake | null {
   const hit = lakeCache.get(key);
   if (hit !== undefined) return hit;
   let lake: Lake | null = null;
-  if (hash2(i, j, 101) < 0.42) {
+  if (i === Math.floor(HARBOUR_LAKE.x / LAKE_CELL) && j === Math.floor(HARBOUR_LAKE.z / LAKE_CELL)) {
+    // Otter Harbour's lake (fixed): its shore is the flat harbour pad
+    lake = { id: HARBOUR_LAKE.id, x: HARBOUR_LAKE.x, z: HARBOUR_LAKE.z, r: HARBOUR_LAKE.r, level: padHeight(HARBOUR) - 0.5 };
+  } else if (hash2(i, j, 101) < 0.42) {
     const r = 15 + hash2(i, j, 102) * 17;
     const pad = r + LAKE_SHORE + 6;
     const x = i * LAKE_CELL + pad + hash2(i, j, 103) * (LAKE_CELL - 2 * pad);
     const z = j * LAKE_CELL + pad + hash2(i, j, 104) * (LAKE_CELL - 2 * pad);
-    if (Math.hypot(x, z) > 170 && flatDist(x, z) > r + 30) {
+    if (Math.hypot(x, z) > 170 && flatDist(x, z) > r + 30 && !nearFarZone(x, z, r + LAKE_SHORE + 10)) {
       // The rim must be fairly level, or the water would hang over a slope
       let lo = Infinity;
       let hi = -Infinity;
@@ -310,7 +375,7 @@ export function landmarkInCell(i: number, j: number): Landmark | null {
     const farFromLakeEdge = lakesAround(x, z, LM_FLAT_OUT + 4).every(
       (l) => Math.hypot(x - l.x, z - l.z) > l.r + LAKE_SHORE + LM_FLAT_OUT + 4,
     );
-    if (flatDist(x, z) > 45 && farFromLake && farFromLakeEdge) {
+    if (flatDist(x, z) > 45 && farFromLake && farFromLakeEdge && !nearFarZone(x, z, LM_FLAT_OUT + 6)) {
       const y = baseHeight(x, z);
       let dev = 0;
       for (let k = 0; k < 8; k++) {
@@ -362,7 +427,7 @@ function withLandmark(x: number, z: number, h: number) {
 export function rawHeight(x: number, z: number) {
   const d = flatDist(x, z);
   if (d === 0) return 0;
-  const h = withLandmark(x, z, withLake(x, z, baseHeight(x, z)));
+  const h = withLandmark(x, z, withLake(x, z, shapeFar(x, z, baseHeight(x, z))));
   return h * smooth(0, BLEND, d);
 }
 
@@ -464,18 +529,20 @@ export function biomeAt(x: number, z: number, h: number, slope: number): Biome {
 type RGB = [number, number, number];
 const hex = (h: number): RGB => [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 255) / 255];
 
-/** The camp grass colour (the same as the camp's grass texture base). */
-export const GRASS = hex(0x6fae4f);
+/** The camp grass colour (the same as models.ts GRASS: the storybook art kit's fresh mid-green). */
+export const GRASS = hex(0x86c45a);
+// Storybook ground colours: soft, bright and flat (the shading does the rest)
 const C = {
-  meadow: hex(0x7ab64e),
-  meadow2: hex(0x8cc15a),
-  forest: hex(0x4f8f3d),
-  autumn: hex(0xa59a45),
-  dry: hex(0xc4b46c),
-  sand: hex(0xdcc690),
-  rock: hex(0x8d8a83),
-  rock2: hex(0x6f6c66),
-  snow: hex(0xf3f6fb),
+  meadow: hex(0x8fc95c),
+  meadow2: hex(0x9fd06a),
+  forest: hex(0x66ab4e),
+  autumn: hex(0xc4ab52),
+  dry: hex(0xc8c47c),
+  dry2: hex(0xd6cb8e),
+  sand: hex(0xeedba3),
+  rock: hex(0xaaa9a1),
+  rock2: hex(0x93928b),
+  snow: hex(0xf4f7fb),
 };
 
 function mix3(out: RGB, a: RGB, b: RGB, t: number) {
@@ -502,13 +569,13 @@ export function groundColor(x: number, z: number, h: number, slope: number, out:
   // lowland mix: dry → meadow → forest, then autumn on top
   mix3(out, C.meadow, C.meadow2, smooth(-0.4, 0.6, noise2(x / 60, z / 60, 91)));
   mix3(out, out, C.forest, smooth(0.0, 0.3, reg.wet));
-  mix3(out, out, mix3(tmp, C.dry, C.sand, smooth(-0.6, -0.8, reg.wet)), smooth(-0.25, -0.45, reg.wet));
+  mix3(out, out, mix3(tmp, C.dry, C.dry2, smooth(-0.6, -0.8, reg.wet)), smooth(-0.25, -0.45, reg.wet));
   mix3(out, out, C.autumn, smooth(0.15, 0.35, reg.autumn) * (1 - smooth(-0.25, -0.45, reg.wet)));
   // lake shores are sandy
   const L = lakeNear(x, z);
   if (L) {
     const dl = Math.hypot(x - L.x, z - L.z);
-    if (dl < L.r + 8) mix3(out, out, C.sand, smooth(L.level + 1.6, L.level + 0.6, h) * smooth(L.r + 8, L.r + 3, dl));
+    if (dl < L.r + 5) mix3(out, out, C.sand, smooth(L.level + 1.2, L.level + 0.5, h) * smooth(L.r + 5, L.r + 1.5, dl));
   }
   // rock on steep ground and high up, snow on top
   const sl = snowLine(x, z);
@@ -577,7 +644,7 @@ export function scatterChunk(cx: number, cz: number): ScatterItem[] {
     const x = gi * SPOT + 0.8 + hash2(gi, gj, 301) * (SPOT - 1.6);
     const z = gj * SPOT + 0.8 + hash2(gi, gj, 302) * (SPOT - 1.6);
     const fd = flatDist(x, z);
-    if (fd < 3) continue;
+    if (fd < 3 || farClear(x, z)) continue;
     const L = lakeNear(x, z);
     if (L && Math.hypot(x - L.x, z - L.z) < L.r + 2.5) continue;
     const lm = landmarkNear(x, z);

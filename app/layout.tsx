@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { MC_FONT_VARS } from "./monkeyCampFonts";
 
 const TITLE = "Yusuf Ansari | The Silliest Kid Ever! 🤪";
 // Deliberately no age here — metadata is baked in at build time, and a
@@ -40,7 +41,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="font-rounded antialiased">{children}</body>
+      <body className={`font-rounded antialiased ${MC_FONT_VARS}`}>{children}</body>
     </html>
   );
 }
